@@ -170,7 +170,7 @@ fun TrialSummaryCard(summary: TrialSummary) {
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(
-                    text = "Req ${summary.requestedRateHz} Hz • Act ${"%.1f".format(summary.averageActualHz)} Hz",
+                    text = "Req ${summary.requestedRateHz} Hz • Del ${"%.1f".format(summary.deliveredRateHz)} / Proc ${"%.1f".format(summary.processedRateHz)} Hz",
                     style = MaterialTheme.typography.labelSmall,
                     color = SlateTextMuted
                 )

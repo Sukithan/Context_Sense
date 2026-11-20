@@ -250,7 +250,7 @@ fun LiveTrialScreen(
                             }
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text("Requested / Actual Rate:", color = SlateTextMuted)
-                                Text("${summary.requestedRateHz} Hz / ${"%.1f".format(summary.averageActualHz)} Hz", fontWeight = FontWeight.Bold, color = NavyPrimary)
+                                Text("${summary.requestedRateHz} Hz req / ${"%.1f".format(summary.deliveredRateHz)} del / ${"%.1f".format(summary.processedRateHz)} proc", fontWeight = FontWeight.Bold, color = NavyPrimary)
                             }
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text("Windows Processed:", color = SlateTextMuted)
@@ -332,7 +332,7 @@ fun WindowResultRow(result: WindowResult) {
                     )
                 }
                 Text(
-                    text = "Var: ${"%.3f".format(result.motionVariance)} | Lux: ${"%.1f".format(result.meanLux)}",
+                    text = "V: ${"%.2f".format(result.motionVariance)} | P: ${"%.2f".format(result.periodicity)} | ${"%.1f".format(result.dominantFrequency)}Hz | ${result.meanLux?.let { "%.0f".format(it) } ?: "--"} lx",
                     style = MaterialTheme.typography.labelSmall,
                     color = SlateTextMuted
                 )

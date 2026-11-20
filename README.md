@@ -77,3 +77,34 @@ Outputs produced:
 * Two $4 \times 4$ confusion matrix heatmaps (`cm_5Hz.png` and `cm_50Hz.png`).
 * Overall accuracy and per-context precision/recall/F1 tables.
 * Hardware sensor sampling rate analysis (actual delivered Hz vs requested 5 Hz and 50 Hz).
+
+---
+
+## 6. Classifier status and limitations (rules_version `pilot-v4`)
+
+* **All numeric thresholds are pilot-calibrated and NOT independently validated.** The desk, hand-walking and
+  pocket-walking values were set from pilot recordings (one participant, one device). Do not report accuracy on
+  the pilot data as validation, and never tune thresholds on the final evaluation dataset.
+* **Moving Bus is unvalidated.** No bus pilot data exists; the bus variance band is a placeholder. Moving Bus
+  recognition must not be claimed until rules are calibrated on separate real bus pilot recordings.
+* Strong variance alone is never walking. Walking needs variance, a plausible cadence, peaks and a minimal
+  periodicity floor; strong non-gait vibration is `Unknown`.
+* **Cadence Nyquist limit at 5 Hz:** For 5 Hz sampling, the physical Nyquist limit is $f_N = 2.5\text{ Hz}$.
+  Human walking cadence is strictly bounded within $0.8\text{--}2.4\text{ Hz}$ ($< 2.5\text{ Hz}$), rejecting frequencies
+  exceeding the Nyquist bound as aliased or ambiguous.
+* Hand vs pocket uses orientation (vertical ratio). Ambiguous orientation gives `Unknown`. Darkness never decides;
+  bright light contradicting an upright pocket orientation gives `Unknown` (not Hand).
+* Python mirror: `rule_classifier.py`. Parity with the Kotlin classifier is checked by
+  `./gradlew testDebugUnitTest` (6000 synthetic feature vectors, `scripts/make_parity_fixture.py`).
+
+## 7. Sampling-rate handling & RateGuard
+
+* Android treats the requested rate only as a hint. On the Galaxy A25 a "5 Hz" request was delivered at ~6.25 Hz.
+* **Delivered rate** = all hardware accelerometer events (from their timestamps). **Processed rate** = events fed to
+  the 2 s windows. Both are saved per trial (`trials_summary.csv`) next to the requested rate.
+* `sensor_raw.csv` keeps **every delivered event**; column `used_for_window` is `0` for events a `RateGuard`
+  rejected as surplus (interval < target period with 5% tolerance: $< 190\text{ ms}$ for 5 Hz [200 ms], $< 19\text{ ms}$ for 50 Hz [20 ms]).
+* **RateGuard downsampling:** When a 50 Hz stream leaks into a 5 Hz trial, RateGuard enforces decimation to $\approx 5.0\text{ Hz}$
+  (not 8.33 Hz) by pacing samples at $\ge 190\text{ ms}$.
+* **No low-pass/anti-alias filter is applied.** The guard performs simple event decimation. High-frequency motion content
+  above the Nyquist rate ($2.5\text{ Hz}$ at 5 Hz) can alias into lower frequencies. Report contaminated trials separately or re-record them.

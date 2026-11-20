@@ -54,8 +54,12 @@ class ContextSenseViewModel(application: Application) : AndroidViewModel(applica
     private val _liveVariance = MutableStateFlow(0f)
     val liveVariance: StateFlow<Float> = _liveVariance.asStateFlow()
 
+    private val _liveFeatures = MutableStateFlow<WindowFeatures?>(null)
+    val liveFeatures: StateFlow<WindowFeatures?> = _liveFeatures.asStateFlow()
+
     private val liveAggregator = WindowAggregator(windowDurationNs = 2_000_000_000L) { features ->
         _liveVariance.value = features.motionVariance
+        _liveFeatures.value = features
         _livePrediction.value = classifier.classify(features)
     }
 
@@ -86,12 +90,10 @@ class ContextSenseViewModel(application: Application) : AndroidViewModel(applica
     private val rawRecordBuffer = mutableListOf<RawSensorRecord>()
     private val windowResultBuffer = mutableListOf<WindowResult>()
     private var trialWindowAggregator: WindowAggregator? = null
-    private var trialActualHzSum = 0.0
-    private var trialActualHzCount = 0
 
     init {
-        sensorCollector = SensorCollector(application) { timestampNs, x, y, z, lux ->
-            handleSensorSample(timestampNs, x, y, z, lux)
+        sensorCollector = SensorCollector(application) { timestampNs, x, y, z, lux, used ->
+            handleSensorSample(timestampNs, x, y, z, lux, used)
         }
         sensorStatus = sensorCollector?.getSensorStatus() ?: SensorStatus(false, false, "", "")
 
@@ -117,10 +119,10 @@ class ContextSenseViewModel(application: Application) : AndroidViewModel(applica
         }
     }
 
-    private fun handleSensorSample(timestampNs: Long, x: Float, y: Float, z: Float, lux: Float) {
+    private fun handleSensorSample(timestampNs: Long, x: Float, y: Float, z: Float, lux: Float, used: Boolean) {
         when (_trialPhase.value) {
             TrialPhase.IDLE -> {
-                liveAggregator.addSample(timestampNs, x, y, z, lux)
+                if (used) liveAggregator.addSample(timestampNs, x, y, z, lux)
             }
             TrialPhase.COUNTDOWN -> {
                 // Transition phase: readings discarded as specified in experiment plan
@@ -134,20 +136,16 @@ class ContextSenseViewModel(application: Application) : AndroidViewModel(applica
                     accelY = y,
                     accelZ = z,
                     lightLux = lux,
-                    requestedRateHz = selectedRateHz.value
+                    requestedRateHz = selectedRateHz.value,
+                    usedForWindow = used
                 )
+                // Every hardware-delivered event is preserved in the raw log
                 synchronized(rawRecordBuffer) {
                     rawRecordBuffer.add(record)
                 }
 
-                // Track actual frequency
-                val hz = _liveSnapshot.value.actualRateHz
-                if (hz > 0f) {
-                    trialActualHzSum += hz
-                    trialActualHzCount++
-                }
-
-                trialWindowAggregator?.addSample(timestampNs, x, y, z, lux)
+                // Only events accepted by the rate guard feed the 2 s windows
+                if (used) trialWindowAggregator?.addSample(timestampNs, x, y, z, lux)
             }
             TrialPhase.COMPLETED -> {}
         }
@@ -168,10 +166,19 @@ class ContextSenseViewModel(application: Application) : AndroidViewModel(applica
             endSec = features.endSec,
             meanMagnitude = features.meanMagnitude,
             motionVariance = features.motionVariance,
+            dominantFrequency = features.dominantFrequency,
+            periodicity = features.periodicity,
+            peakCount = features.peakCount,
+            verticalRatio = features.verticalRatio,
+            meanAz = features.meanAz,
+            orientationStability = features.orientationStability,
             meanLux = features.meanLux,
+            sampleCount = features.sampleCount,
+            effectiveFs = features.effectiveFs,
             actualContext = actual.displayName,
             predictedContext = predicted.displayName,
-            isCorrect = isCorrect
+            isCorrect = isCorrect,
+            rulesVersion = RuleClassifier.RULES_VERSION
         )
 
         // Store result and flush to CSV
@@ -203,8 +210,6 @@ class ContextSenseViewModel(application: Application) : AndroidViewModel(applica
         rawRecordBuffer.clear()
         windowResultBuffer.clear()
         _recordedWindows.value = emptyList()
-        trialActualHzSum = 0.0
-        trialActualHzCount = 0
 
         trialWindowAggregator = WindowAggregator(windowDurationNs = 2_000_000_000L) { feat ->
             onTrialWindowCompleted(feat)
@@ -251,7 +256,14 @@ class ContextSenseViewModel(application: Application) : AndroidViewModel(applica
         val total = windowResultBuffer.size
         val correct = windowResultBuffer.count { it.isCorrect }
         val accuracy = if (total > 0) (correct.toFloat() / total) * 100f else 0f
-        val avgHz = if (trialActualHzCount > 0) (trialActualHzSum / trialActualHzCount).toFloat() else selectedRateHz.value.toFloat()
+        // Rates come from raw hardware timestamps (not the smoothed UI value).
+        //  delivered = every event the hardware sent; processed = events fed to the windows.
+        val (deliveredEvents, processedEvents, deliveredHz, processedHz) = synchronized(rawRecordBuffer) {
+            val all = rawRecordBuffer.map { it.timestampNs }
+            val used = rawRecordBuffer.filter { it.usedForWindow }.map { it.timestampNs }
+            RateSummary(all.size, used.size, rateHz(all), rateHz(used))
+        }
+        val unknownWindows = windowResultBuffer.count { it.predictedContext == PhoneContext.UNKNOWN.displayName }
 
         val summary = TrialSummary(
             trialId = currentTrialId,
@@ -262,12 +274,25 @@ class ContextSenseViewModel(application: Application) : AndroidViewModel(applica
             totalWindows = total,
             correctWindows = correct,
             accuracyPercent = accuracy,
-            averageActualHz = avgHz
+            deliveredRateHz = deliveredHz,
+            processedRateHz = processedHz,
+            deliveredEvents = deliveredEvents,
+            processedEvents = processedEvents,
+            unknownWindows = unknownWindows
         )
 
         storageManager.appendTrialSummary(summary)
         _lastCompletedTrial.value = summary
         refreshTrialSummaries()
+    }
+
+    private data class RateSummary(val delivered: Int, val processed: Int, val deliveredHz: Float, val processedHz: Float)
+
+    /** (n-1) intervals over the timestamp span; 0 if fewer than 2 events. */
+    private fun rateHz(timestampsNs: List<Long>): Float {
+        if (timestampsNs.size < 2) return 0f
+        val span = timestampsNs.last() - timestampsNs.first()
+        return if (span > 0L) ((timestampsNs.size - 1) * 1_000_000_000.0 / span).toFloat() else 0f
     }
 
     fun cancelTrial() {

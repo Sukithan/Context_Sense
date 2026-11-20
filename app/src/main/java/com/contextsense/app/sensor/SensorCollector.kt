@@ -22,13 +22,18 @@ data class LiveSensorSnapshot(
     val accelZ: Float = 0f,
     val magnitude: Float = 0f,
     val lightLux: Float = 0f,
-    val actualRateHz: Float = 0f,
+    val actualRateHz: Float = 0f,     // DELIVERED hardware rate (smoothed, UI only)
     val totalSamples: Long = 0L
 )
 
+/**
+ * Delivers EVERY hardware accelerometer event to [onSampleReceived] with a flag [used]:
+ * used == false means the RateGuard rejected it as surplus, so it must be logged raw but
+ * not fed to the window aggregator.
+ */
 class SensorCollector(
     context: Context,
-    private val onSampleReceived: (timestampNs: Long, x: Float, y: Float, z: Float, lux: Float) -> Unit
+    private val onSampleReceived: (timestampNs: Long, x: Float, y: Float, z: Float, lux: Float, used: Boolean) -> Unit
 ) : SensorEventListener {
 
     private val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
@@ -38,10 +43,13 @@ class SensorCollector(
     private val _snapshot = MutableStateFlow(LiveSensorSnapshot())
     val snapshot: StateFlow<LiveSensorSnapshot> = _snapshot.asStateFlow()
 
-    private var currentLux: Float = 0f
-    private var lastAccelTimestampNs: Long = 0L
-    private var sampleCount: Long = 0L
+    // NaN = no light event received yet (never faked as 0 lux). Light sensor is on-change,
+    // so the last known value stays valid until the next event.
+    private var currentLux: Float = Float.NaN
+    private var lastDeliveredTimestampNs: Long = 0L
+    private var deliveredCount: Long = 0L
     private var smoothedDeltaNs: Double = 0.0
+    private var rateGuard: RateGuard = RateGuard.forRequestedRate(50)
 
     @Volatile
     private var isCollecting: Boolean = false
@@ -58,14 +66,15 @@ class SensorCollector(
     fun start(requestedRateHz: Int) {
         if (isCollecting) return
         isCollecting = true
-        sampleCount = 0L
-        lastAccelTimestampNs = 0L
+        deliveredCount = 0L
+        currentLux = Float.NaN
+        lastDeliveredTimestampNs = 0L
         smoothedDeltaNs = 0.0
+        rateGuard = RateGuard.forRequestedRate(requestedRateHz)
 
-        // Android sensor delays in microseconds:
-        // 5 Hz  -> 200,000 µs (200 ms)
-        // 50 Hz ->  20,000 µs (20 ms)
-        val samplingPeriodUs = if (requestedRateHz == 5) 200_000 else 20_000
+        // Android sampling period in microseconds: 5 Hz -> 200,000 us, 50 Hz -> 20,000 us.
+        // This is only a hint; the delivered rate is measured from timestamps.
+        val samplingPeriodUs = RateGuard.periodUs(requestedRateHz)
 
         accelerometer?.let {
             sensorManager.registerListener(this, it, samplingPeriodUs)
@@ -95,34 +104,28 @@ class SensorCollector(
                 val timestampNs = event.timestamp
                 val magnitude = kotlin.math.sqrt(x * x + y * y + z * z)
 
-                // Calculate instantaneous and moving-average sampling rate
-                if (lastAccelTimestampNs > 0L) {
-                    val deltaNs = (timestampNs - lastAccelTimestampNs).coerceAtLeast(1L)
-                    smoothedDeltaNs = if (smoothedDeltaNs == 0.0) {
-                        deltaNs.toDouble()
-                    } else {
-                        // Exponential smoothing for stable UI display
-                        0.9 * smoothedDeltaNs + 0.1 * deltaNs.toDouble()
-                    }
+                // Delivered rate: measured on ALL hardware events (before any dropping)
+                if (lastDeliveredTimestampNs > 0L) {
+                    val deltaNs = (timestampNs - lastDeliveredTimestampNs).coerceAtLeast(1L)
+                    smoothedDeltaNs = if (smoothedDeltaNs == 0.0) deltaNs.toDouble()
+                    else 0.9 * smoothedDeltaNs + 0.1 * deltaNs.toDouble()   // UI smoothing only
                 }
-                lastAccelTimestampNs = timestampNs
-                sampleCount++
+                lastDeliveredTimestampNs = timestampNs
+                deliveredCount++
 
-                val actualHz = if (smoothedDeltaNs > 0.0) {
-                    (1_000_000_000.0 / smoothedDeltaNs).toFloat()
-                } else 0f
-
+                val deliveredHz = if (smoothedDeltaNs > 0.0) (1_000_000_000.0 / smoothedDeltaNs).toFloat() else 0f
                 _snapshot.value = LiveSensorSnapshot(
                     accelX = x,
                     accelY = y,
                     accelZ = z,
                     magnitude = magnitude,
-                    lightLux = currentLux,
-                    actualRateHz = actualHz,
-                    totalSamples = sampleCount
+                    lightLux = if (currentLux.isNaN()) 0f else currentLux,
+                    actualRateHz = deliveredHz,
+                    totalSamples = deliveredCount
                 )
 
-                onSampleReceived(timestampNs, x, y, z, currentLux)
+                val used = rateGuard.accept(timestampNs)
+                onSampleReceived(timestampNs, x, y, z, currentLux, used)
             }
         }
     }

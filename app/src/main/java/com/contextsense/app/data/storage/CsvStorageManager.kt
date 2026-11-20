@@ -25,29 +25,38 @@ class CsvStorageManager(private val context: Context) {
     val trialsSummaryFile: File
         get() = File(baseDir, "trials_summary.csv")
 
+    private companion object {
+        // used_for_window = 0 marks hardware events dropped by the software rate guard
+        const val RAW_HEADER =
+            "timestamp_ns,trial_id,actual_context,accel_x,accel_y,accel_z,light_lux,requested_rate_hz,used_for_window"
+        const val WINDOW_HEADER =
+            "trial_id,window_id,start_sec,end_sec,mean_magnitude,motion_variance,dominant_frequency," +
+            "periodicity,peak_count,vertical_ratio,mean_az,orientation_stability,mean_lux,sample_count," +
+            "effective_fs,actual_context,predicted_context,is_correct,rules_version"
+        const val SUMMARY_HEADER =
+            "trial_id,timestamp_epoch,actual_context,requested_rate_hz,repetition,total_windows,correct_windows," +
+            "accuracy_percent,delivered_rate_hz,processed_rate_hz,delivered_events,processed_events,unknown_windows"
+    }
+
     init {
         ensureHeaders()
     }
 
+    /** Creates the file with [header]; a file with an older/different header is renamed, never mixed. */
+    private fun ensureFile(file: File, header: String) {
+        file.parentFile?.mkdirs()
+        if (file.exists() && file.length() > 0L) {
+            val first = file.bufferedReader().use { it.readLine() }
+            if (first == header) return
+            file.renameTo(File(file.parentFile, file.nameWithoutExtension + ".legacy_" + System.currentTimeMillis() + ".csv"))
+        }
+        PrintWriter(FileWriter(file, true)).use { it.println(header) }
+    }
+
     private fun ensureHeaders() {
-        if (!rawSensorFile.exists() || rawSensorFile.length() == 0L) {
-            rawSensorFile.parentFile?.mkdirs()
-            PrintWriter(FileWriter(rawSensorFile, true)).use { out ->
-                out.println("timestamp_ns,trial_id,actual_context,accel_x,accel_y,accel_z,light_lux,requested_rate_hz")
-            }
-        }
-        if (!windowResultsFile.exists() || windowResultsFile.length() == 0L) {
-            windowResultsFile.parentFile?.mkdirs()
-            PrintWriter(FileWriter(windowResultsFile, true)).use { out ->
-                out.println("trial_id,window_id,start_sec,end_sec,mean_magnitude,motion_variance,mean_lux,actual_context,predicted_context,is_correct")
-            }
-        }
-        if (!trialsSummaryFile.exists() || trialsSummaryFile.length() == 0L) {
-            trialsSummaryFile.parentFile?.mkdirs()
-            PrintWriter(FileWriter(trialsSummaryFile, true)).use { out ->
-                out.println("trial_id,timestamp_epoch,actual_context,requested_rate_hz,repetition,total_windows,correct_windows,accuracy_percent,average_actual_hz")
-            }
-        }
+        ensureFile(rawSensorFile, RAW_HEADER)
+        ensureFile(windowResultsFile, WINDOW_HEADER)
+        ensureFile(trialsSummaryFile, SUMMARY_HEADER)
     }
 
     @Synchronized
@@ -56,7 +65,8 @@ class CsvStorageManager(private val context: Context) {
         ensureHeaders()
         PrintWriter(FileWriter(rawSensorFile, true)).use { out ->
             for (r in records) {
-                out.println("${r.timestampNs},${r.trialId},\"${r.actualContext}\",${r.accelX},${r.accelY},${r.accelZ},${r.lightLux},${r.requestedRateHz}")
+                val used = if (r.usedForWindow) 1 else 0
+                out.println("${r.timestampNs},${r.trialId},\"${r.actualContext}\",${r.accelX},${r.accelY},${r.accelZ},${r.lightLux},${r.requestedRateHz},$used")
             }
         }
     }
@@ -66,15 +76,25 @@ class CsvStorageManager(private val context: Context) {
         ensureHeaders()
         PrintWriter(FileWriter(windowResultsFile, true)).use { out ->
             val correctInt = if (result.isCorrect) 1 else 0
-            out.println("${result.trialId},${result.windowId},${result.startSec},${result.endSec},${result.meanMagnitude},${result.motionVariance},${result.meanLux},\"${result.actualContext}\",\"${result.predictedContext}\",$correctInt")
+            out.println(
+                "${result.trialId},${result.windowId},${result.startSec},${result.endSec},${result.meanMagnitude}," +
+                "${result.motionVariance},${result.dominantFrequency},${result.periodicity},${result.peakCount}," +
+                "${result.verticalRatio},${result.meanAz},${result.orientationStability},${result.meanLux ?: ""}," +
+                "${result.sampleCount},${result.effectiveFs},\"${result.actualContext}\",\"${result.predictedContext}\"," +
+                "$correctInt,${result.rulesVersion}"
+            )
         }
     }
 
     @Synchronized
-    fun appendTrialSummary(summary: TrialSummary) {
+    fun appendTrialSummary(s: TrialSummary) {
         ensureHeaders()
         PrintWriter(FileWriter(trialsSummaryFile, true)).use { out ->
-            out.println("${summary.trialId},${summary.timestamp},\"${summary.actualContext}\",${summary.requestedRateHz},${summary.repetition},${summary.totalWindows},${summary.correctWindows},${summary.accuracyPercent},${summary.averageActualHz}")
+            out.println(
+                "${s.trialId},${s.timestamp},\"${s.actualContext}\",${s.requestedRateHz},${s.repetition}," +
+                "${s.totalWindows},${s.correctWindows},${s.accuracyPercent},${s.deliveredRateHz}," +
+                "${s.processedRateHz},${s.deliveredEvents},${s.processedEvents},${s.unknownWindows}"
+            )
         }
     }
 
@@ -84,29 +104,24 @@ class CsvStorageManager(private val context: Context) {
 
         trialsSummaryFile.bufferedReader().useLines { lines ->
             lines.drop(1).forEach { line ->
-                val tokens = line.split(",")
-                if (tokens.size >= 9) {
+                val t = line.split(",")
+                if (t.size >= 13) {
                     try {
-                        val trialId = tokens[0].trim()
-                        val timestamp = tokens[1].trim().toLong()
-                        val actualContext = tokens[2].trim().replace("\"", "")
-                        val requestedRate = tokens[3].trim().toInt()
-                        val repetition = tokens[4].trim().toInt()
-                        val totalWindows = tokens[5].trim().toInt()
-                        val correctWindows = tokens[6].trim().toInt()
-                        val accuracy = tokens[7].trim().toFloat()
-                        val avgActualHz = tokens[8].trim().toFloat()
                         list.add(
                             TrialSummary(
-                                trialId = trialId,
-                                timestamp = timestamp,
-                                actualContext = actualContext,
-                                requestedRateHz = requestedRate,
-                                repetition = repetition,
-                                totalWindows = totalWindows,
-                                correctWindows = correctWindows,
-                                accuracyPercent = accuracy,
-                                averageActualHz = avgActualHz
+                                trialId = t[0].trim(),
+                                timestamp = t[1].trim().toLong(),
+                                actualContext = t[2].trim().replace("\"", ""),
+                                requestedRateHz = t[3].trim().toInt(),
+                                repetition = t[4].trim().toInt(),
+                                totalWindows = t[5].trim().toInt(),
+                                correctWindows = t[6].trim().toInt(),
+                                accuracyPercent = t[7].trim().toFloat(),
+                                deliveredRateHz = t[8].trim().toFloat(),
+                                processedRateHz = t[9].trim().toFloat(),
+                                deliveredEvents = t[10].trim().toInt(),
+                                processedEvents = t[11].trim().toInt(),
+                                unknownWindows = t[12].trim().toInt()
                             )
                         )
                     } catch (_: Exception) {}

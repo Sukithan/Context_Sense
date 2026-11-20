@@ -49,6 +49,7 @@ fun DashboardScreen(
     val liveSnapshot by viewModel.liveSnapshot.collectAsState()
     val livePrediction by viewModel.livePrediction.collectAsState()
     val liveVariance by viewModel.liveVariance.collectAsState()
+    val liveFeatures by viewModel.liveFeatures.collectAsState()
     val trialSummaries by viewModel.trialSummaries.collectAsState()
     val status = viewModel.sensorStatus
 
@@ -300,7 +301,7 @@ fun DashboardScreen(
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "Var: ${"%.3f".format(liveVariance)} m²/s⁴ • ${"%.1f".format(liveSnapshot.lightLux)} lux",
+                        text = "V: ${"%.2f".format(liveVariance)} • P: ${"%.2f".format(liveFeatures?.periodicity ?: 0f)} • Cad: ${"%.1f".format(liveFeatures?.dominantFrequency ?: 0f)} Hz • ${"%.0f".format(liveSnapshot.lightLux)} lx",
                         fontSize = 12.sp,
                         color = SlateTextDark
                     )
