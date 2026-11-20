@@ -84,6 +84,10 @@ class SensorCollector(
         }
     }
 
+    fun resetRateGuard(anchorNs: Long = -1L) {
+        rateGuard.reset(anchorNs)
+    }
+
     fun stop() {
         if (!isCollecting) return
         isCollecting = false

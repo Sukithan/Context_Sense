@@ -181,8 +181,7 @@ class ContextSenseViewModel(application: Application) : AndroidViewModel(applica
             rulesVersion = RuleClassifier.RULES_VERSION
         )
 
-        // Store result and flush to CSV
-        storageManager.appendWindowResult(result)
+        // Buffer result in memory; written to CSV only on successful trial completion
         synchronized(windowResultBuffer) {
             windowResultBuffer.add(result)
             _recordedWindows.value = windowResultBuffer.toList()
@@ -197,7 +196,7 @@ class ContextSenseViewModel(application: Application) : AndroidViewModel(applica
     fun startTrial() {
         if (_trialPhase.value != TrialPhase.IDLE) return
 
-        // Compute unique Trial ID (e.g., T_DESK_50HZ_R1_171000)
+        // Compute genuinely unique Trial ID with millisecond timestamp suffix
         val ctxCode = when (selectedContext.value) {
             PhoneContext.DESK -> "DESK"
             PhoneContext.HAND_WALKING -> "HAND"
@@ -205,10 +204,11 @@ class ContextSenseViewModel(application: Application) : AndroidViewModel(applica
             PhoneContext.MOVING_BUS -> "BUS"
             PhoneContext.UNKNOWN -> "UNKN"
         }
-        currentTrialId = "T_${ctxCode}_${selectedRateHz.value}HZ_R${selectedRepetition.value}"
+        val epochMs = System.currentTimeMillis()
+        currentTrialId = "T_${ctxCode}_${selectedRateHz.value}HZ_R${selectedRepetition.value}_$epochMs"
 
-        rawRecordBuffer.clear()
-        windowResultBuffer.clear()
+        synchronized(rawRecordBuffer) { rawRecordBuffer.clear() }
+        synchronized(windowResultBuffer) { windowResultBuffer.clear() }
         _recordedWindows.value = emptyList()
 
         trialWindowAggregator = WindowAggregator(windowDurationNs = 2_000_000_000L) { feat ->
@@ -230,8 +230,10 @@ class ContextSenseViewModel(application: Application) : AndroidViewModel(applica
                 delay(1000L)
             }
 
-            // Begin 40s recording
+            // Begin 40s recording: reset rate guard timeline and clear any countdown residue
             vibrate(300)
+            sensorCollector?.resetRateGuard()
+            synchronized(rawRecordBuffer) { rawRecordBuffer.clear() }
             _trialPhase.value = TrialPhase.RECORDING
 
             // Safety timeout: 45 seconds max in case windows take slightly longer
@@ -248,19 +250,32 @@ class ContextSenseViewModel(application: Application) : AndroidViewModel(applica
         sensorCollector?.stop()
         vibrate(500)
 
-        // Flush raw records to disk
-        synchronized(rawRecordBuffer) {
-            storageManager.appendRawRecords(rawRecordBuffer)
+        val total = windowResultBuffer.size
+        // Prevent exports from mixing older interrupted trials with completed experiments
+        if (total < 20) {
+            synchronized(rawRecordBuffer) { rawRecordBuffer.clear() }
+            synchronized(windowResultBuffer) { windowResultBuffer.clear() }
+            return
         }
 
-        val total = windowResultBuffer.size
+        // Flush raw records strictly belonging to currentTrialId to disk
+        synchronized(rawRecordBuffer) {
+            val trialRecords = rawRecordBuffer.filter { it.trialId == currentTrialId }
+            storageManager.appendRawRecords(trialRecords)
+        }
+
+        // Flush all completed window results to disk in one batch
+        synchronized(windowResultBuffer) {
+            storageManager.appendWindowResults(windowResultBuffer)
+        }
+
         val correct = windowResultBuffer.count { it.isCorrect }
         val accuracy = if (total > 0) (correct.toFloat() / total) * 100f else 0f
-        // Rates come from raw hardware timestamps (not the smoothed UI value).
-        //  delivered = every event the hardware sent; processed = events fed to the windows.
+        // Rates calculated independently from their respective hardware timestamps
         val (deliveredEvents, processedEvents, deliveredHz, processedHz) = synchronized(rawRecordBuffer) {
-            val all = rawRecordBuffer.map { it.timestampNs }
-            val used = rawRecordBuffer.filter { it.usedForWindow }.map { it.timestampNs }
+            val trialRecords = rawRecordBuffer.filter { it.trialId == currentTrialId }
+            val all = trialRecords.map { it.timestampNs }
+            val used = trialRecords.filter { it.usedForWindow }.map { it.timestampNs }
             RateSummary(all.size, used.size, rateHz(all), rateHz(used))
         }
         val unknownWindows = windowResultBuffer.count { it.predictedContext == PhoneContext.UNKNOWN.displayName }
@@ -299,14 +314,17 @@ class ContextSenseViewModel(application: Application) : AndroidViewModel(applica
         trialJob?.cancel()
         _trialPhase.value = TrialPhase.IDLE
         sensorCollector?.stop()
-        rawRecordBuffer.clear()
-        windowResultBuffer.clear()
+        synchronized(rawRecordBuffer) { rawRecordBuffer.clear() }
+        synchronized(windowResultBuffer) { windowResultBuffer.clear() }
         _recordedWindows.value = emptyList()
     }
 
     fun resetTrialToIdle() {
         _trialPhase.value = TrialPhase.IDLE
+        synchronized(rawRecordBuffer) { rawRecordBuffer.clear() }
+        synchronized(windowResultBuffer) { windowResultBuffer.clear() }
         _recordedWindows.value = emptyList()
+        liveAggregator.reset()
         // Resume continuous sensor monitoring for dashboard
         startContinuousMonitoring()
     }

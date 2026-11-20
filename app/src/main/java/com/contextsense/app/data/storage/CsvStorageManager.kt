@@ -11,10 +11,16 @@ import java.io.File
 import java.io.FileWriter
 import java.io.PrintWriter
 
-class CsvStorageManager(private val context: Context) {
+class CsvStorageManager(
+    private val context: Context? = null,
+    private val customBaseDir: File? = null
+) {
+
+    constructor(context: Context) : this(context, null)
+    constructor(baseDir: File) : this(null, baseDir)
 
     private val baseDir: File
-        get() = context.getExternalFilesDir(null) ?: context.filesDir
+        get() = customBaseDir ?: context?.getExternalFilesDir(null) ?: context?.filesDir ?: File(".")
 
     val rawSensorFile: File
         get() = File(baseDir, "sensor_raw.csv")
@@ -27,8 +33,9 @@ class CsvStorageManager(private val context: Context) {
 
     private companion object {
         // used_for_window = 0 marks hardware events dropped by the software rate guard
+        // sample_type distinguishes "accepted", "raw_dropped", and "interpolated"
         const val RAW_HEADER =
-            "timestamp_ns,trial_id,actual_context,accel_x,accel_y,accel_z,light_lux,requested_rate_hz,used_for_window"
+            "timestamp_ns,trial_id,actual_context,accel_x,accel_y,accel_z,light_lux,requested_rate_hz,used_for_window,sample_type"
         const val WINDOW_HEADER =
             "trial_id,window_id,start_sec,end_sec,mean_magnitude,motion_variance,dominant_frequency," +
             "periodicity,peak_count,vertical_ratio,mean_az,orientation_stability,mean_lux,sample_count," +
@@ -66,23 +73,31 @@ class CsvStorageManager(private val context: Context) {
         PrintWriter(FileWriter(rawSensorFile, true)).use { out ->
             for (r in records) {
                 val used = if (r.usedForWindow) 1 else 0
-                out.println("${r.timestampNs},${r.trialId},\"${r.actualContext}\",${r.accelX},${r.accelY},${r.accelZ},${r.lightLux},${r.requestedRateHz},$used")
+                out.println("${r.timestampNs},${r.trialId},\"${r.actualContext}\",${r.accelX},${r.accelY},${r.accelZ},${r.lightLux},${r.requestedRateHz},$used,${r.sampleType}")
             }
         }
     }
 
     @Synchronized
     fun appendWindowResult(result: WindowResult) {
+        appendWindowResults(listOf(result))
+    }
+
+    @Synchronized
+    fun appendWindowResults(results: List<WindowResult>) {
+        if (results.isEmpty()) return
         ensureHeaders()
         PrintWriter(FileWriter(windowResultsFile, true)).use { out ->
-            val correctInt = if (result.isCorrect) 1 else 0
-            out.println(
-                "${result.trialId},${result.windowId},${result.startSec},${result.endSec},${result.meanMagnitude}," +
-                "${result.motionVariance},${result.dominantFrequency},${result.periodicity},${result.peakCount}," +
-                "${result.verticalRatio},${result.meanAz},${result.orientationStability},${result.meanLux ?: ""}," +
-                "${result.sampleCount},${result.effectiveFs},\"${result.actualContext}\",\"${result.predictedContext}\"," +
-                "$correctInt,${result.rulesVersion}"
-            )
+            for (result in results) {
+                val correctInt = if (result.isCorrect) 1 else 0
+                out.println(
+                    "${result.trialId},${result.windowId},${result.startSec},${result.endSec},${result.meanMagnitude}," +
+                    "${result.motionVariance},${result.dominantFrequency},${result.periodicity},${result.peakCount}," +
+                    "${result.verticalRatio},${result.meanAz},${result.orientationStability},${result.meanLux ?: ""}," +
+                    "${result.sampleCount},${result.effectiveFs},\"${result.actualContext}\",\"${result.predictedContext}\"," +
+                    "$correctInt,${result.rulesVersion}"
+                )
+            }
         }
     }
 
@@ -139,6 +154,7 @@ class CsvStorageManager(private val context: Context) {
     }
 
     fun createShareIntent(): Intent? {
+        val ctx = context ?: return null
         val filesToShare = listOf(rawSensorFile, windowResultsFile, trialsSummaryFile)
             .filter { it.exists() && it.length() > 0 }
 
@@ -147,8 +163,8 @@ class CsvStorageManager(private val context: Context) {
         val uris = ArrayList<Uri>()
         for (f in filesToShare) {
             val uri = FileProvider.getUriForFile(
-                context,
-                "${context.packageName}.fileprovider",
+                ctx,
+                "${ctx.packageName}.fileprovider",
                 f
             )
             uris.add(uri)

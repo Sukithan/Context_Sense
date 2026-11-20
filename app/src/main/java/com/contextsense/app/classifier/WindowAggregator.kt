@@ -124,11 +124,14 @@ class WindowAggregator(
 
         // 5. Periodicity: overlap-normalised autocorrelation (Pearson-style per lag)
         //    P(k) = sum x_i x_{i+k} / sqrt(sum x_i^2 * sum x_{i+k}^2), x = mean-centred magnitude
+        //    Cadence estimation uses actual effective sample timing and respects the Nyquist limit (fs / 2).
         var periodicity = 0f
         var dominantFreq = 0f
-        if (n >= 5 && variance > 0.005f) {
+        val nyquist = effectiveFs / 2.0f
+        if (n >= 5 && variance > 0.005f && nyquist > 0f) {
             val x = DoubleArray(n) { (magnitudes[it] - meanMag).toDouble() }
-            val minLag = max(1, (effectiveFs * 0.35f).roundToInt())
+            // minLag must be at least 2 to ensure detected frequency is below the Nyquist limit (fs/2)
+            val minLag = max(2, (effectiveFs * 0.35f).roundToInt())
             // Require at least half the window to overlap so short-overlap correlations are not inflated
             val maxLag = min(n / 2, (effectiveFs * 1.15f).roundToInt())
             var best = -1.0
@@ -148,8 +151,20 @@ class WindowAggregator(
                     }
                 }
                 if (bestLag > 0) {
-                    periodicity = best.coerceIn(0.0, 1.0).toFloat()
-                    dominantFreq = effectiveFs / bestLag
+                    // Calculate cadence using actual effective sample timing across the lag pairs
+                    var sumLagNs = 0.0
+                    val count = n - bestLag
+                    for (i in 0 until count) {
+                        sumLagNs += (times[i + bestLag] - times[i]).toDouble()
+                    }
+                    val avgLagSec = if (count > 0) (sumLagNs / count) / 1_000_000_000.0 else 0.0
+                    val estFreq = if (avgLagSec > 0.0) (1.0 / avgLagSec).toFloat() else (effectiveFs / bestLag)
+
+                    // Strictly enforce Nyquist limit: frequency cannot exceed fs / 2
+                    if (estFreq in 0.01f..nyquist) {
+                        periodicity = best.coerceIn(0.0, 1.0).toFloat()
+                        dominantFreq = estFreq
+                    }
                 }
             }
         }
