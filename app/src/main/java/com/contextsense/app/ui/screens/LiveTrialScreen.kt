@@ -1,5 +1,7 @@
 package com.contextsense.app.ui.screens
 
+import android.app.Activity
+import android.view.WindowManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -11,16 +13,19 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.contextsense.app.data.model.WindowResult
+import com.contextsense.app.sensor.RateGuard
 import com.contextsense.app.ui.ContextSenseViewModel
 import com.contextsense.app.ui.TrialPhase
 import com.contextsense.app.ui.theme.*
@@ -39,6 +44,24 @@ fun LiveTrialScreen(
     val liveVariance by viewModel.liveVariance.collectAsState()
     val actualContext by viewModel.selectedContext.collectAsState()
     val rateHz by viewModel.selectedRateHz.collectAsState()
+    val rateLabel = RateGuard.formatRate(rateHz)
+
+    // Keep screen awake during 5s countdown + 40s recording so Samsung's 30s screen timeout never freezes sensors
+    val view = LocalView.current
+    DisposableEffect(phase) {
+        val active = (phase == TrialPhase.COUNTDOWN || phase == TrialPhase.RECORDING)
+        view.keepScreenOn = active
+        val window = (view.context as? Activity)?.window
+        if (active) {
+            window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose {
+            view.keepScreenOn = false
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -75,7 +98,7 @@ fun LiveTrialScreen(
 
                 Spacer(modifier = Modifier.height(24.dp))
                 Text(
-                    text = "Target: ${actualContext.displayName}",
+                    text = "Target: ${actualContext.displayName} ($rateLabel Hz)",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = NavyPrimary
@@ -105,7 +128,6 @@ fun LiveTrialScreen(
             }
 
             TrialPhase.RECORDING -> {
-                // Header
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -119,7 +141,7 @@ fun LiveTrialScreen(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "${actualContext.displayName} ($rateHz Hz)",
+                            text = "${actualContext.displayName} ($rateLabel Hz)",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = NavyPrimary
@@ -143,7 +165,6 @@ fun LiveTrialScreen(
 
                 Spacer(modifier = Modifier.height(14.dp))
 
-                // Real-time sensor gauge card
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     colors = CardDefaults.cardColors(containerColor = Color.White),
@@ -164,7 +185,7 @@ fun LiveTrialScreen(
                         }
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Text("Actual Rate", style = MaterialTheme.typography.labelSmall, color = SlateTextMuted)
-                            Text("${"%.1f".format(liveSnapshot.actualRateHz)} Hz", fontWeight = FontWeight.Bold, color = BlueAccent)
+                            Text("${"%.2f".format(liveSnapshot.actualRateHz)} Hz", fontWeight = FontWeight.Bold, color = BlueAccent)
                         }
                     }
                 }
@@ -180,7 +201,6 @@ fun LiveTrialScreen(
 
                 Spacer(modifier = Modifier.height(6.dp))
 
-                // List of recorded windows
                 LazyColumn(
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -246,11 +266,11 @@ fun LiveTrialScreen(
                         ) {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text("Ground Truth Context:", color = SlateTextMuted)
-                                Text(summary.actualContext, fontWeight = FontWeight.Bold, color = NavyPrimary)
+                                Text("${summary.actualContext} (R${summary.repetition})", fontWeight = FontWeight.Bold, color = NavyPrimary)
                             }
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("Requested / Actual Rate:", color = SlateTextMuted)
-                                Text("${summary.requestedRateHz} Hz req / ${"%.1f".format(summary.deliveredRateHz)} del / ${"%.1f".format(summary.processedRateHz)} proc", fontWeight = FontWeight.Bold, color = NavyPrimary)
+                                Text("Req / Del / Proc Rate:", color = SlateTextMuted)
+                                Text("${summary.formattedRateHz} / ${"%.2f".format(summary.deliveredRateHz)} / ${"%.2f".format(summary.processedRateHz)} Hz", fontWeight = FontWeight.Bold, color = NavyPrimary)
                             }
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text("Windows Processed:", color = SlateTextMuted)
@@ -287,7 +307,10 @@ fun LiveTrialScreen(
                 Spacer(modifier = Modifier.height(10.dp))
 
                 OutlinedButton(
-                    onClick = onNavigateToResults,
+                    onClick = {
+                        viewModel.resetTrialToIdle()
+                        onNavigateToResults()
+                    },
                     modifier = Modifier.fillMaxWidth().height(48.dp),
                     shape = RoundedCornerShape(14.dp),
                     border = androidx.compose.foundation.BorderStroke(1.5.dp, NavyPrimary),
@@ -332,7 +355,7 @@ fun WindowResultRow(result: WindowResult) {
                     )
                 }
                 Text(
-                    text = "V: ${"%.2f".format(result.motionVariance)} | P: ${"%.2f".format(result.periodicity)} | ${"%.1f".format(result.dominantFrequency)}Hz | ${result.meanLux?.let { "%.0f".format(it) } ?: "--"} lx",
+                    text = "V: ${"%.2f".format(result.motionVariance)} | S: ${"%.3f".format(result.orientationStability)} | ${"%.1f".format(result.dominantFrequency)}Hz | ${result.meanLux?.let { "%.0f".format(it) } ?: "--"} lx",
                     style = MaterialTheme.typography.labelSmall,
                     color = SlateTextMuted
                 )

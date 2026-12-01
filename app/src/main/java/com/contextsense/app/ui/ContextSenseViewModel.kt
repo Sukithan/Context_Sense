@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.PowerManager
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -18,6 +19,7 @@ import com.contextsense.app.data.model.WindowFeatures
 import com.contextsense.app.data.model.WindowResult
 import com.contextsense.app.data.storage.CsvStorageManager
 import com.contextsense.app.sensor.LiveSensorSnapshot
+import com.contextsense.app.sensor.RateGuard
 import com.contextsense.app.sensor.SensorCollector
 import com.contextsense.app.sensor.SensorStatus
 import kotlinx.coroutines.Job
@@ -39,15 +41,14 @@ class ContextSenseViewModel(application: Application) : AndroidViewModel(applica
     private val storageManager = CsvStorageManager(application)
     val classifier = RuleClassifier()
 
-    // Sensor Collector
     private var sensorCollector: SensorCollector? = null
     val sensorStatus: SensorStatus
 
-    // Live Snapshot Flow
+    private var trialWakeLock: PowerManager.WakeLock? = null
+
     private val _liveSnapshot = MutableStateFlow(LiveSensorSnapshot())
     val liveSnapshot: StateFlow<LiveSensorSnapshot> = _liveSnapshot.asStateFlow()
 
-    // Real-time live prediction for dashboard
     private val _livePrediction = MutableStateFlow(PhoneContext.UNKNOWN)
     val livePrediction: StateFlow<PhoneContext> = _livePrediction.asStateFlow()
 
@@ -63,12 +64,10 @@ class ContextSenseViewModel(application: Application) : AndroidViewModel(applica
         _livePrediction.value = classifier.classify(features)
     }
 
-    // Trial Configuration State
     var selectedContext = MutableStateFlow(PhoneContext.DESK)
-    var selectedRateHz = MutableStateFlow(50)
+    var selectedRateHz = MutableStateFlow(RateGuard.HIGH_RATE_HZ)
     var selectedRepetition = MutableStateFlow(1)
 
-    // Active Trial Execution State
     private val _trialPhase = MutableStateFlow(TrialPhase.IDLE)
     val trialPhase: StateFlow<TrialPhase> = _trialPhase.asStateFlow()
 
@@ -84,7 +83,6 @@ class ContextSenseViewModel(application: Application) : AndroidViewModel(applica
     private val _lastCompletedTrial = MutableStateFlow<TrialSummary?>(null)
     val lastCompletedTrial: StateFlow<TrialSummary?> = _lastCompletedTrial.asStateFlow()
 
-    // Internal trial tracking
     private var trialJob: Job? = null
     private var currentTrialId: String = ""
     private val rawRecordBuffer = mutableListOf<RawSensorRecord>()
@@ -97,7 +95,6 @@ class ContextSenseViewModel(application: Application) : AndroidViewModel(applica
         }
         sensorStatus = sensorCollector?.getSensorStatus() ?: SensorStatus(false, false, "", "")
 
-        // Connect sensor snapshot flow
         viewModelScope.launch {
             sensorCollector?.snapshot?.collect {
                 _liveSnapshot.value = it
@@ -109,7 +106,7 @@ class ContextSenseViewModel(application: Application) : AndroidViewModel(applica
 
     fun startContinuousMonitoring() {
         if (_trialPhase.value == TrialPhase.IDLE) {
-            sensorCollector?.start(requestedRateHz = 50)
+            sensorCollector?.start(requestedRateHz = RateGuard.HIGH_RATE_HZ)
         }
     }
 
@@ -119,14 +116,39 @@ class ContextSenseViewModel(application: Application) : AndroidViewModel(applica
         }
     }
 
+    fun prepareForSetup() {
+        stopContinuousMonitoring()
+    }
+
+    private fun acquireTrialWakeLock() {
+        releaseTrialWakeLock()
+        val pm = getApplication<Application>().getSystemService(Context.POWER_SERVICE) as? PowerManager
+        trialWakeLock = pm?.newWakeLock(
+            PowerManager.PARTIAL_WAKE_LOCK,
+            "ContextSense::TrialRecordingWakeLock"
+        )?.apply {
+            setReferenceCounted(false)
+            acquire(60_000L)
+        }
+    }
+
+    private fun releaseTrialWakeLock() {
+        try {
+            if (trialWakeLock?.isHeld == true) {
+                trialWakeLock?.release()
+            }
+        } catch (_: Exception) {
+        } finally {
+            trialWakeLock = null
+        }
+    }
+
     private fun handleSensorSample(timestampNs: Long, x: Float, y: Float, z: Float, lux: Float, used: Boolean) {
         when (_trialPhase.value) {
             TrialPhase.IDLE -> {
                 if (used) liveAggregator.addSample(timestampNs, x, y, z, lux)
             }
-            TrialPhase.COUNTDOWN -> {
-                // Transition phase: readings discarded as specified in experiment plan
-            }
+            TrialPhase.COUNTDOWN -> {}
             TrialPhase.RECORDING -> {
                 val record = RawSensorRecord(
                     timestampNs = timestampNs,
@@ -139,12 +161,10 @@ class ContextSenseViewModel(application: Application) : AndroidViewModel(applica
                     requestedRateHz = selectedRateHz.value,
                     usedForWindow = used
                 )
-                // Every hardware-delivered event is preserved in the raw log
                 synchronized(rawRecordBuffer) {
                     rawRecordBuffer.add(record)
                 }
 
-                // Only events accepted by the rate guard feed the 2 s windows
                 if (used) trialWindowAggregator?.addSample(timestampNs, x, y, z, lux)
             }
             TrialPhase.COMPLETED -> {}
@@ -181,13 +201,11 @@ class ContextSenseViewModel(application: Application) : AndroidViewModel(applica
             rulesVersion = RuleClassifier.RULES_VERSION
         )
 
-        // Buffer result in memory; written to CSV only on successful trial completion
         synchronized(windowResultBuffer) {
             windowResultBuffer.add(result)
             _recordedWindows.value = windowResultBuffer.toList()
         }
 
-        // Check if 20 windows (40 seconds of usable data) are finished
         if (windowResultBuffer.size >= 20) {
             finishTrial()
         }
@@ -196,7 +214,6 @@ class ContextSenseViewModel(application: Application) : AndroidViewModel(applica
     fun startTrial() {
         if (_trialPhase.value != TrialPhase.IDLE) return
 
-        // Compute genuinely unique Trial ID with millisecond timestamp suffix
         val ctxCode = when (selectedContext.value) {
             PhoneContext.DESK -> "DESK"
             PhoneContext.HAND_WALKING -> "HAND"
@@ -204,8 +221,10 @@ class ContextSenseViewModel(application: Application) : AndroidViewModel(applica
             PhoneContext.MOVING_BUS -> "BUS"
             PhoneContext.UNKNOWN -> "UNKN"
         }
+        val rateHz = selectedRateHz.value
+        val rateTag = if (RateGuard.isLowRateSlot(rateHz)) "6_25HZ" else "50HZ"
         val epochMs = System.currentTimeMillis()
-        currentTrialId = "T_${ctxCode}_${selectedRateHz.value}HZ_R${selectedRepetition.value}_$epochMs"
+        currentTrialId = "T_${ctxCode}_${rateTag}_R${selectedRepetition.value}_$epochMs"
 
         synchronized(rawRecordBuffer) { rawRecordBuffer.clear() }
         synchronized(windowResultBuffer) { windowResultBuffer.clear() }
@@ -215,28 +234,27 @@ class ContextSenseViewModel(application: Application) : AndroidViewModel(applica
             onTrialWindowCompleted(feat)
         }
 
-        // Start 5-second countdown
+        sensorCollector?.stop()
+        acquireTrialWakeLock()
+
         _trialPhase.value = TrialPhase.COUNTDOWN
         _countdownSec.value = 5
 
-        // Start sensor at requested rate
-        sensorCollector?.stop()
-        sensorCollector?.start(requestedRateHz = selectedRateHz.value)
-
         trialJob = viewModelScope.launch {
             vibrate(100)
+            delay(250L)
+            sensorCollector?.start(requestedRateHz = rateHz)
+
             for (sec in 5 downTo 1) {
                 _countdownSec.value = sec
                 delay(1000L)
             }
 
-            // Begin 40s recording: reset rate guard timeline and clear any countdown residue
             vibrate(300)
             sensorCollector?.resetRateGuard()
             synchronized(rawRecordBuffer) { rawRecordBuffer.clear() }
             _trialPhase.value = TrialPhase.RECORDING
 
-            // Safety timeout: 45 seconds max in case windows take slightly longer
             delay(45_000L)
             if (_trialPhase.value == TrialPhase.RECORDING) {
                 finishTrial()
@@ -248,30 +266,27 @@ class ContextSenseViewModel(application: Application) : AndroidViewModel(applica
         trialJob?.cancel()
         _trialPhase.value = TrialPhase.COMPLETED
         sensorCollector?.stop()
+        releaseTrialWakeLock()
         vibrate(500)
 
         val total = windowResultBuffer.size
-        // Prevent exports from mixing older interrupted trials with completed experiments
         if (total < 20) {
             synchronized(rawRecordBuffer) { rawRecordBuffer.clear() }
             synchronized(windowResultBuffer) { windowResultBuffer.clear() }
             return
         }
 
-        // Flush raw records strictly belonging to currentTrialId to disk
         synchronized(rawRecordBuffer) {
             val trialRecords = rawRecordBuffer.filter { it.trialId == currentTrialId }
             storageManager.appendRawRecords(trialRecords)
         }
 
-        // Flush all completed window results to disk in one batch
         synchronized(windowResultBuffer) {
             storageManager.appendWindowResults(windowResultBuffer)
         }
 
         val correct = windowResultBuffer.count { it.isCorrect }
         val accuracy = if (total > 0) (correct.toFloat() / total) * 100f else 0f
-        // Rates calculated independently from their respective hardware timestamps
         val (deliveredEvents, processedEvents, deliveredHz, processedHz) = synchronized(rawRecordBuffer) {
             val trialRecords = rawRecordBuffer.filter { it.trialId == currentTrialId }
             val all = trialRecords.map { it.timestampNs }
@@ -303,7 +318,6 @@ class ContextSenseViewModel(application: Application) : AndroidViewModel(applica
 
     private data class RateSummary(val delivered: Int, val processed: Int, val deliveredHz: Float, val processedHz: Float)
 
-    /** (n-1) intervals over the timestamp span; 0 if fewer than 2 events. */
     private fun rateHz(timestampsNs: List<Long>): Float {
         if (timestampsNs.size < 2) return 0f
         val span = timestampsNs.last() - timestampsNs.first()
@@ -314,6 +328,7 @@ class ContextSenseViewModel(application: Application) : AndroidViewModel(applica
         trialJob?.cancel()
         _trialPhase.value = TrialPhase.IDLE
         sensorCollector?.stop()
+        releaseTrialWakeLock()
         synchronized(rawRecordBuffer) { rawRecordBuffer.clear() }
         synchronized(windowResultBuffer) { windowResultBuffer.clear() }
         _recordedWindows.value = emptyList()
@@ -321,12 +336,11 @@ class ContextSenseViewModel(application: Application) : AndroidViewModel(applica
 
     fun resetTrialToIdle() {
         _trialPhase.value = TrialPhase.IDLE
+        releaseTrialWakeLock()
         synchronized(rawRecordBuffer) { rawRecordBuffer.clear() }
         synchronized(windowResultBuffer) { windowResultBuffer.clear() }
         _recordedWindows.value = emptyList()
         liveAggregator.reset()
-        // Resume continuous sensor monitoring for dashboard
-        startContinuousMonitoring()
     }
 
     fun refreshTrialSummaries() {
@@ -361,5 +375,6 @@ class ContextSenseViewModel(application: Application) : AndroidViewModel(applica
     override fun onCleared() {
         super.onCleared()
         sensorCollector?.stop()
+        releaseTrialWakeLock()
     }
 }

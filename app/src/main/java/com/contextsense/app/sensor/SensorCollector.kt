@@ -8,6 +8,7 @@ import android.hardware.SensorManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlin.math.sqrt
 
 data class SensorStatus(
     val hasAccelerometer: Boolean,
@@ -49,7 +50,7 @@ class SensorCollector(
     private var lastDeliveredTimestampNs: Long = 0L
     private var deliveredCount: Long = 0L
     private var smoothedDeltaNs: Double = 0.0
-    private var rateGuard: RateGuard = RateGuard.forRequestedRate(50)
+    private var rateGuard: RateGuard = RateGuard.forRequestedRate(RateGuard.HIGH_RATE_HZ)
 
     @Volatile
     private var isCollecting: Boolean = false
@@ -63,8 +64,8 @@ class SensorCollector(
         )
     }
 
-    fun start(requestedRateHz: Int) {
-        if (isCollecting) return
+    fun start(requestedRateHz: Float) {
+        if (isCollecting) stop()
         isCollecting = true
         deliveredCount = 0L
         currentLux = Float.NaN
@@ -72,8 +73,7 @@ class SensorCollector(
         smoothedDeltaNs = 0.0
         rateGuard = RateGuard.forRequestedRate(requestedRateHz)
 
-        // Android sampling period in microseconds: 5 Hz -> 200,000 us, 50 Hz -> 20,000 us.
-        // This is only a hint; the delivered rate is measured from timestamps.
+        // Android sampling period in microseconds: 6.25 Hz -> 160,000 us, 50 Hz -> 20,000 us.
         val samplingPeriodUs = RateGuard.periodUs(requestedRateHz)
 
         accelerometer?.let {
@@ -106,7 +106,7 @@ class SensorCollector(
                 val y = event.values[1]
                 val z = event.values[2]
                 val timestampNs = event.timestamp
-                val magnitude = kotlin.math.sqrt(x * x + y * y + z * z)
+                val magnitude = sqrt(x * x + y * y + z * z)
 
                 // Delivered rate: measured on ALL hardware events (before any dropping)
                 if (lastDeliveredTimestampNs > 0L) {

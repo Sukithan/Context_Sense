@@ -1,5 +1,8 @@
 package com.contextsense.app.sensor
 
+import java.util.Locale
+import kotlin.math.abs
+
 /**
  * Timestamp-based surplus-event guard using an independent target schedule anchored to the trial
  * start timestamp (decimation WITHOUT low-pass filtering).
@@ -9,20 +12,14 @@ package com.contextsense.app.sensor
  * is anchored to the trial start timestamp (t_0). Incoming hardware events are accepted if they
  * reach the threshold for the next expected schedule slot (T_k - toleranceNs).
  *
- * CRITICAL ARCHITECTURAL DESIGN:
- * The target timeline advances independently along the schedule (nextTargetIndex = currentSlot + 1)
- * and is NEVER reset to the timestamp of an accepted event. This prevents the compound decimation bug
- * where hardware delivering ~6.25 Hz (~160 ms) was decimated down to ~3.125 Hz (~320 ms) instead of 5 Hz.
- *
- * IMPORTANT LIMITATIONS & SAMPLE SPACING DOCUMENTATION:
- * 1. Anti-aliasing limitation: Simple timestamp-based event decimation does not provide analog or digital
- *    low-pass anti-alias filtering. High-frequency motion components above the Nyquist frequency
- *    (e.g., above 2.5 Hz for 5 Hz target sampling) fold/alias into lower frequencies.
- * 2. Irregular sample spacing: When hardware delivers events at ~6.25 Hz (~160 ms interval) against a 5 Hz
- *    target schedule (200 ms), the accepted stream has irregular sample spacing alternating between
- *    160 ms and 320 ms intervals (averaging 200 ms = 5.0 Hz, yielding ~200 samples over a 40 s trial and
- *    ~10 samples per 2 s window). This stream has non-uniform spacing and MUST NOT be claimed as equivalent
- *    to uniform 5 Hz sampling.
+ * SAMSUNG GALAXY A25 HARDWARE DESIGN (6.25 Hz vs 50 Hz):
+ * On the Samsung Galaxy A25 (Exynos 1280), the sensor hub's lowest supported accelerometer rate is
+ * 6.25 Hz (160,000 us = 160 ms). Rather than dropping every 5th sample to force 5.0 Hz (which introduces
+ * uneven 160 ms / 320 ms jitter without saving hardware energy), we use the phone's native 6.25 Hz
+ * schedule (160 ms):
+ *   - Under normal 6.25 Hz hardware delivery (~160.1 ms), 100% of samples are accepted uniformly (0 dropped).
+ *   - If Android SensorService temporarily multiplexes to 50 Hz (20 ms) due to another system listener,
+ *     160 ms = 8 x 20 ms, so RateGuard accepts every 8th sample cleanly at a uniform 6.25 Hz rate.
  */
 class RateGuard(
     val targetPeriodNs: Long,
@@ -53,13 +50,11 @@ class RateGuard(
      * Duplicate or out-of-order timestamps (dt <= 0) are strictly rejected.
      */
     fun accept(timestampNs: Long): Boolean {
-        // Reject non-monotonic timestamps (duplicates or out-of-order hardware delivery)
         if (lastTimestampNs >= 0L && timestampNs <= lastTimestampNs) {
             return false
         }
         lastTimestampNs = timestampNs
 
-        // Anchor schedule to the first valid sample if not already explicitly anchored
         if (anchorTimestampNs < 0L) {
             anchorTimestampNs = timestampNs
             nextTargetIndex = 0L
@@ -73,12 +68,9 @@ class RateGuard(
         val thresholdNs = targetTimeNs - toleranceNs
 
         if (timestampNs < thresholdNs) {
-            // Surplus event arriving prior to the next target interval window
             return false
         }
 
-        // Accept this event and advance schedule to the slot following this event.
-        // Advancing based on elapsed time prevents burst re-triggering after delivery gaps/interruptions.
         val elapsedNs = timestampNs - anchorTimestampNs
         val currentSlot = (elapsedNs + toleranceNs) / targetPeriodNs
         nextTargetIndex = maxOf(nextTargetIndex + 1L, currentSlot + 1L)
@@ -87,19 +79,29 @@ class RateGuard(
     }
 
     companion object {
-        /**
-         * Creates a RateGuard for the requested rate with jitter tolerance.
-         * For 5 Hz (target period 200 ms): tolerance = 10 ms (5%).
-         *   - Hardware delivering 6.25 Hz (160 ms) yields ~5.0 Hz (201 samples / 40 s, ~10 per 2 s window).
-         *   - Hardware delivering 50 Hz (20 ms) yields exactly 5.0 Hz.
-         * For 50 Hz (target period 20 ms): tolerance = 1 ms (5%).
-         *   - Hardware delivering 50 Hz retains all samples -> 50.0 Hz.
-         */
-        fun forRequestedRate(requestedRateHz: Int, toleranceRatio: Double = 0.05): RateGuard {
+        const val LOW_RATE_HZ: Float = 6.25f
+        const val HIGH_RATE_HZ: Float = 50.0f
+        const val LOW_PERIOD_US: Int = 160_000   // 6.25 Hz (160 ms) native hardware clock
+        const val HIGH_PERIOD_US: Int = 20_000   // 50.0 Hz (20 ms)
+
+        fun forRequestedRate(requestedRateHz: Float, toleranceRatio: Double = 0.05): RateGuard {
             val periodNs = periodUs(requestedRateHz) * 1000L
             return RateGuard(periodNs, toleranceRatio)
         }
 
-        fun periodUs(requestedRateHz: Int): Int = if (requestedRateHz == 5) 200_000 else 20_000
+        fun forRequestedRate(requestedRateHz: Int, toleranceRatio: Double = 0.05): RateGuard {
+            return forRequestedRate(requestedRateHz.toFloat(), toleranceRatio)
+        }
+
+        fun periodUs(requestedRateHz: Float): Int =
+            if (requestedRateHz <= 10f) LOW_PERIOD_US else HIGH_PERIOD_US
+
+        fun formatRate(rateHz: Float): String {
+            val roundedInt = rateHz.toInt()
+            return if (abs(rateHz - roundedInt) < 0.01f) "$roundedInt"
+            else String.format(Locale.US, "%.2f", rateHz)
+        }
+
+        fun isLowRateSlot(rateHz: Float): Boolean = rateHz <= 10f
     }
 }

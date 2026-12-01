@@ -7,6 +7,7 @@ import androidx.core.content.FileProvider
 import com.contextsense.app.data.model.RawSensorRecord
 import com.contextsense.app.data.model.TrialSummary
 import com.contextsense.app.data.model.WindowResult
+import com.contextsense.app.sensor.RateGuard
 import java.io.File
 import java.io.FileWriter
 import java.io.PrintWriter
@@ -31,9 +32,10 @@ class CsvStorageManager(
     val trialsSummaryFile: File
         get() = File(baseDir, "trials_summary.csv")
 
+    private val storageGenerationMarker: File
+        get() = File(baseDir, ".storage_pilot_v6_clean")
+
     private companion object {
-        // used_for_window = 0 marks hardware events dropped by the software rate guard
-        // sample_type distinguishes "accepted", "raw_dropped", and "interpolated"
         const val RAW_HEADER =
             "timestamp_ns,trial_id,actual_context,accel_x,accel_y,accel_z,light_lux,requested_rate_hz,used_for_window,sample_type"
         const val WINDOW_HEADER =
@@ -46,7 +48,27 @@ class CsvStorageManager(
     }
 
     init {
+        resetLegacyPilotDataOnce()
         ensureHeaders()
+    }
+
+    /**
+     * When installing the updated APK over an older build on the phone, Android keeps the old
+     * external files directory. This one-time marker clears any leftover pilot/legacy CSVs so the
+     * app starts completely fresh with empty CSVs (headers only).
+     */
+    private fun resetLegacyPilotDataOnce() {
+        baseDir.mkdirs()
+        if (!storageGenerationMarker.exists()) {
+            baseDir.listFiles()?.forEach { f ->
+                if (f.isFile && f.name.endsWith(".csv", ignoreCase = true)) {
+                    f.delete()
+                }
+            }
+            try {
+                storageGenerationMarker.writeText("pilot-v5-clean")
+            } catch (_: Exception) {}
+        }
     }
 
     /** Creates the file with [header]; a file with an older/different header is renamed, never mixed. */
@@ -73,7 +95,8 @@ class CsvStorageManager(
         PrintWriter(FileWriter(rawSensorFile, true)).use { out ->
             for (r in records) {
                 val used = if (r.usedForWindow) 1 else 0
-                out.println("${r.timestampNs},${r.trialId},\"${r.actualContext}\",${r.accelX},${r.accelY},${r.accelZ},${r.lightLux},${r.requestedRateHz},$used,${r.sampleType}")
+                val rateStr = RateGuard.formatRate(r.requestedRateHz)
+                out.println("${r.timestampNs},${r.trialId},\"${r.actualContext}\",${r.accelX},${r.accelY},${r.accelZ},${r.lightLux},$rateStr,$used,${r.sampleType}")
             }
         }
     }
@@ -105,8 +128,9 @@ class CsvStorageManager(
     fun appendTrialSummary(s: TrialSummary) {
         ensureHeaders()
         PrintWriter(FileWriter(trialsSummaryFile, true)).use { out ->
+            val rateStr = RateGuard.formatRate(s.requestedRateHz)
             out.println(
-                "${s.trialId},${s.timestamp},\"${s.actualContext}\",${s.requestedRateHz},${s.repetition}," +
+                "${s.trialId},${s.timestamp},\"${s.actualContext}\",$rateStr,${s.repetition}," +
                 "${s.totalWindows},${s.correctWindows},${s.accuracyPercent},${s.deliveredRateHz}," +
                 "${s.processedRateHz},${s.deliveredEvents},${s.processedEvents},${s.unknownWindows}"
             )
@@ -127,7 +151,7 @@ class CsvStorageManager(
                                 trialId = t[0].trim(),
                                 timestamp = t[1].trim().toLong(),
                                 actualContext = t[2].trim().replace("\"", ""),
-                                requestedRateHz = t[3].trim().toInt(),
+                                requestedRateHz = t[3].trim().toFloat(),
                                 repetition = t[4].trim().toInt(),
                                 totalWindows = t[5].trim().toInt(),
                                 correctWindows = t[6].trim().toInt(),
@@ -155,8 +179,9 @@ class CsvStorageManager(
 
     fun createShareIntent(): Intent? {
         val ctx = context ?: return null
+        // Only share if at least one trial has been recorded (more than just the 1-line CSV header)
         val filesToShare = listOf(rawSensorFile, windowResultsFile, trialsSummaryFile)
-            .filter { it.exists() && it.length() > 0 }
+            .filter { f -> f.exists() && f.bufferedReader().useLines { it.take(2).count() > 1 } }
 
         if (filesToShare.isEmpty()) return null
 

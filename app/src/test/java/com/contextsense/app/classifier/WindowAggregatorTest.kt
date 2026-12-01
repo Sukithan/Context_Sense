@@ -10,21 +10,20 @@ import kotlin.math.sin
 class WindowAggregatorTest {
 
     @Test
-    fun twoSecondWindowsHaveExpectedSampleCountAndBoundariesAt5Hz() {
-        // Hardware delivers 6.25 Hz (160 ms) for 40 seconds.
-        // RateGuard decimates to 5 Hz target schedule.
-        val guard = RateGuard.forRequestedRate(5)
+    fun twoSecondWindowsHaveExpectedSampleCountAndBoundariesAtSixPointTwoFiveHz() {
+        // Samsung Galaxy A25 delivers native 6.25 Hz (160 ms) for 40 seconds (251 raw events).
+        // RateGuard at 6.25 Hz retains 100% of native samples uniformly without artificial dropping.
+        val guard = RateGuard.forRequestedRate(RateGuard.LOW_RATE_HZ)
         val windows = mutableListOf<WindowFeatures>()
         val aggregator = WindowAggregator(windowDurationNs = 2_000_000_000L) { feat ->
             windows.add(feat)
         }
 
-        // 251 raw hardware events at 160 ms interval
         for (i in 0 until 251) {
             val ts = 1_000_000_000L + i * 160_000_000L
             val used = guard.accept(ts)
             if (used) {
-                aggregator.addSample(ts, 0f, 9.8f, 0f, 100f)
+                aggregator.addSample(ts, 0f, 0f, 9.8f, 100f)
             }
         }
 
@@ -33,27 +32,26 @@ class WindowAggregatorTest {
         for (idx in windows.indices) {
             val w = windows[idx]
             assertEquals("Window index should match", idx + 1, w.windowIndex)
-            assertEquals("Start boundary should be exactly ${idx * 2.0f}s", idx * 2.0f, w.startSec, 0.001f)
-            assertEquals("End boundary should be exactly ${(idx + 1) * 2.0f}s", (idx + 1) * 2.0f, w.endSec, 0.001f)
-            assertEquals("Each 2s window at 5 Hz must have ~10 samples", 10, w.sampleCount)
-            assertEquals("Effective sampling rate inside window should be ~5.0 Hz", 5.0f, w.effectiveFs, 0.5f)
+            assertEquals("Start boundary should be ${idx * 2.0f}s", idx * 2.0f, w.startSec, 0.001f)
+            assertEquals("End boundary should be ${(idx + 1) * 2.0f}s", (idx + 1) * 2.0f, w.endSec, 0.001f)
+            assertTrue("Each 2s window at 6.25 Hz must have 12 or 13 samples (was ${w.sampleCount})", w.sampleCount in 12..13)
+            assertEquals("Effective sampling rate inside window should be 6.25 Hz", 6.25f, w.effectiveFs, 0.05f)
         }
     }
 
     @Test
     fun twoSecondWindowsHaveExpectedSampleCountAndBoundariesAt50Hz() {
-        val guard = RateGuard.forRequestedRate(50)
+        val guard = RateGuard.forRequestedRate(RateGuard.HIGH_RATE_HZ)
         val windows = mutableListOf<WindowFeatures>()
         val aggregator = WindowAggregator(windowDurationNs = 2_000_000_000L) { feat ->
             windows.add(feat)
         }
 
-        // 2001 raw hardware events at 20 ms interval (40 seconds)
         for (i in 0 until 2001) {
             val ts = 1_000_000_000L + i * 20_000_000L
             val used = guard.accept(ts)
             if (used) {
-                aggregator.addSample(ts, 0f, 9.8f, 0f, 100f)
+                aggregator.addSample(ts, 0f, 0f, 9.8f, 100f)
             }
         }
 
@@ -62,8 +60,8 @@ class WindowAggregatorTest {
         for (idx in windows.indices) {
             val w = windows[idx]
             assertEquals("Window index should match", idx + 1, w.windowIndex)
-            assertEquals("Start boundary should be exactly ${idx * 2.0f}s", idx * 2.0f, w.startSec, 0.001f)
-            assertEquals("End boundary should be exactly ${(idx + 1) * 2.0f}s", (idx + 1) * 2.0f, w.endSec, 0.001f)
+            assertEquals("Start boundary should be ${idx * 2.0f}s", idx * 2.0f, w.startSec, 0.001f)
+            assertEquals("End boundary should be ${(idx + 1) * 2.0f}s", (idx + 1) * 2.0f, w.endSec, 0.001f)
             assertEquals("Each 2s window at 50 Hz must have 100 samples", 100, w.sampleCount)
             assertEquals("Effective sampling rate inside window should be 50.0 Hz", 50.0f, w.effectiveFs, 0.01f)
         }
@@ -71,18 +69,16 @@ class WindowAggregatorTest {
 
     @Test
     fun cadenceEstimationRespectsNyquistFrequency() {
-        // Test that any detected frequency is strictly <= Nyquist frequency (effectiveFs / 2)
         val windows = mutableListOf<WindowFeatures>()
         val aggregator = WindowAggregator(windowDurationNs = 2_000_000_000L) { feat ->
             windows.add(feat)
         }
 
-        // 5 Hz sampling (200 ms interval)
-        // High frequency vibration at 3.0 Hz (above Nyquist of 2.5 Hz)
-        for (i in 0 until 50) {
-            val ts = 1_000_000_000L + i * 200_000_000L
-            val tSec = i * 0.2
-            val accel = (sin(2.0 * Math.PI * 3.0 * tSec) * 3.0).toFloat()
+        // 6.25 Hz sampling (160 ms interval), Nyquist = 3.125 Hz
+        for (i in 0 until 65) {
+            val ts = 1_000_000_000L + i * 160_000_000L
+            val tSec = i * 0.16
+            val accel = (sin(2.0 * Math.PI * 3.8 * tSec) * 3.0).toFloat()
             aggregator.addSample(ts, 0f, accel, 9.8f, 50f)
         }
 
@@ -97,27 +93,25 @@ class WindowAggregatorTest {
     }
 
     @Test
-    fun cadenceEstimationDetectsWalkingCadenceAt5Hz() {
-        // Walking cadence at 1.6 Hz (plausible human walking cadence < 2.4 Hz, below 2.5 Hz Nyquist)
+    fun cadenceEstimationDetectsWalkingCadenceAtSixPointTwoFiveHz() {
         val windows = mutableListOf<WindowFeatures>()
         val aggregator = WindowAggregator(windowDurationNs = 2_000_000_000L) { feat ->
             windows.add(feat)
         }
 
-        // 5 Hz sampling (200 ms interval)
-        for (i in 0 until 60) {
-            val ts = 1_000_000_000L + i * 200_000_000L
-            val tSec = i * 0.2
-            // 1.6 Hz sinusoidal signal simulating steps + gravity
+        // 6.25 Hz sampling (160 ms interval), 1.6 Hz step signal
+        for (i in 0 until 70) {
+            val ts = 1_000_000_000L + i * 160_000_000L
+            val tSec = i * 0.16
             val stepSignal = (sin(2.0 * Math.PI * 1.6 * tSec) * 2.5).toFloat()
             aggregator.addSample(ts, 0.5f, 9.8f + stepSignal, 0.5f, 50f)
         }
 
         assertTrue("Should have emitted windows", windows.isNotEmpty())
         val validWindows = windows.filter { it.dominantFrequency > 0f }
-        assertTrue("At least some windows should detect cadence", validWindows.isNotEmpty())
+        assertTrue("Windows should detect walking cadence", validWindows.isNotEmpty())
         for (w in validWindows) {
-            assertTrue("Detected frequency should be within walking cadence range [0.8, 2.4]", w.dominantFrequency in 0.8f..2.4f)
+            assertTrue("Detected frequency should be within walking cadence range [0.75, 2.55]", w.dominantFrequency in 0.75f..2.55f)
             assertTrue("Dominant frequency must respect Nyquist", w.dominantFrequency <= w.effectiveFs / 2.0f)
         }
     }

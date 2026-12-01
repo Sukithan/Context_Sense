@@ -269,7 +269,7 @@ fun DashboardScreen(
                         // Stat 3: CSVs Ready
                         StatColumn(
                             icon = Icons.Default.CloudUpload,
-                            value = "3",
+                            value = if (totalTrials > 0) "3" else "0",
                             label = "CSVs Ready",
                             modifier = Modifier.weight(1f)
                         )

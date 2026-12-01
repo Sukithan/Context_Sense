@@ -12,11 +12,11 @@
 
 | Tool | Purpose | How the Output Was Used & Verified |
 | :--- | :--- | :--- |
-| **Antigravity AI (Google DeepMind)** | Architecture planning & scaffolding | Generated initial Jetpack Compose project scaffolding, UI screen structure, and build configuration files. All code was reviewed, adapted for Android 14/15/16, and checked for deprecated APIs. |
-| **Antigravity AI (Google DeepMind)** | Offline data analysis script | Assisted in structuring `analyze_data.py` with Pandas, Scikit-learn confusion matrix generator, and Seaborn heatmaps. Verified against assignment requirements. |
+| **Antigravity AI (Google DeepMind)** | Architecture planning & Compose UI scaffolding | Assisted with Jetpack Compose UI screens (`DashboardScreen`, `SetupScreen`, `LiveTrialScreen`, `ResultsScreen`, `HistoryScreen`), 24-slot matrix tracker, and Gradle configuration. Reviewed and tested on Samsung Galaxy A25 (Android 16). |
+| **Antigravity AI (Google DeepMind)** | Pilot data diagnosis & rule refinement (`pilot-v5`) | Assisted in diagnosing hardware timestamp intervals (`6.25 Hz` / `160 ms` minimum clock divider on Galaxy A25, `50 Hz` OS sensor multiplexing, and 30s screen-timeout sensor freeze) from our real 28-trial pilot CSVs, and refining `WindowAggregator.kt`, `RuleClassifier.kt`, `rule_classifier.py`, and `analyze_data.py`. Verified via automated JUnit & parity tests. |
 
 > **Academic Integrity Statement:**  
-> All physical sensor measurements, ground-truth labels, and experimental evaluations were collected firsthand using a physical Samsung Galaxy A25 smartphone. No sensor data or experimental measurements were synthetically generated or fabricated.
+> All physical sensor measurements, ground-truth labels, pilot recordings, and final experimental evaluations were collected firsthand by Group 21 using a physical Samsung Galaxy A25 smartphone. No sensor data or experimental measurements were synthetically generated or fabricated.
 
 ---
 
@@ -24,7 +24,8 @@
 
 | File / Component | Function / Block | Source / Reference | Modifications Made by Group |
 | :--- | :--- | :--- | :--- |
-| `SensorCollector.kt` | `onSensorChanged` | Android Official Documentation (`SensorEventListener` API) | Added custom microsecond rate registration (5 Hz vs 50 Hz), moving-average hardware event rate calculation ($\Delta t$), and combined accelerometer/light tuple tracking. |
-| `WindowAggregator.kt` | `emitWindow` | Standard Signal Processing Formulations | Implemented orientation-invariant Euclidean acceleration magnitude calculation ($||a|| = \sqrt{x^2+y^2+z^2}$) and sample variance calculation ($\frac{1}{N-1}\sum (x-\mu)^2$) over 2.0s tumbling windows. |
-| `RuleClassifier.kt` | `classify` | Group 21 Original Algorithm | Authored pure Kotlin decision-tree thresholds based on separate pilot calibration data (Desk, Hand Walking, Pocket Walking, Moving Bus, Unknown). |
-| `CsvStorageManager.kt` | File streaming & ShareIntent | Android Developers Guide (`FileProvider`) | Configured continuous streaming writes to app-specific external storage (`sensor_raw.csv`, `window_results.csv`, `trials_summary.csv`) and Android ShareSheet export. |
+| `SensorCollector.kt` & `RateGuard.kt` | `onSensorChanged`, `accept` | Android Official Documentation (`SensorManager` / `SensorEventListener` API) | Implemented native `6.25 Hz` (`160,000 µs`) and `50 Hz` (`20,000 µs`) listener registration, independent anchored schedule guard (`RateGuard`) to filter `50 Hz` OS bursts without dropping native `6.25 Hz` events, and raw `accepted` vs `raw_dropped` logging. |
+| `WindowAggregator.kt` | `emitWindow` | Standard Signal Processing Formulations | Implemented 2.0s non-overlapping tumbling windows, Euclidean magnitude variance, unit direction-cosine `orientationStability`, verticality ratio ($|\bar{a}_y|/\|\bar{a}\|$), and per-lag Nyquist-checked Pearson autocorrelation cadence estimation. |
+| `RuleClassifier.kt` & `rule_classifier.py` | `classify` (`pilot-v5`) | Group 21 Rule-Based Algorithm | Calibrated hierarchical thresholds (`Desk`, `Pocket Walking`, `Hand Walking`, `Moving Bus`, `Unknown`) from separate Samsung Galaxy A25 pilot trials, using `meanAz` for flat desk check, `orientationStability` to separate limb swing from seated bus vibration, and `meanLux` as a pocket consistency check. |
+| `ContextSenseViewModel.kt` & `LiveTrialScreen.kt` | `startTrial`, `finishTrial` | Android `PowerManager` & `WindowManager` APIs | Added 5s transition countdown rejection, `FLAG_KEEP_SCREEN_ON` + 60s-bounded `PARTIAL_WAKE_LOCK` to prevent mid-trial sleep, atomic 20-window CSV persistence, and 24-slot repetition auto-advance. |
+| `CsvStorageManager.kt` | CSV persistence & `createShareIntent` | Android Developers Guide (`FileProvider`) | Implemented atomic batch writes to `sensor_raw.csv`, `window_results.csv`, and `trials_summary.csv` plus Android ShareSheet export. |

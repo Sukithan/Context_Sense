@@ -67,10 +67,8 @@ class WindowAggregator(
 
     private fun emitWindow() {
         val n = magnitudes.size
-        // Empty / incomplete windows are discarded, not counted as observations
         if (n < minSamplesPerWindow) return
 
-        // Actual sampling rate: n samples define n-1 intervals
         val firstTs = times.first()
         val lastTs = times.last()
         val effectiveFs = if (lastTs > firstTs) (n - 1) * 1_000_000_000.0f / (lastTs - firstTs) else 0f
@@ -93,7 +91,7 @@ class WindowAggregator(
         val verticalRatio = if (meanTotalAccel > 0.01f) abs(meanAy) / meanTotalAccel else 0f
         val absMeanAz = abs(meanAz)
 
-        // 3. Orientation stability
+        // 3. Orientation stability (variance of 3D unit direction cosine vector)
         var dx = 0.0; var dy = 0.0; var dz = 0.0
         for (i in 0 until n) {
             val m = magnitudes[i].coerceAtLeast(0.1f)
@@ -108,7 +106,7 @@ class WindowAggregator(
         }
         val orientationStability = (ov / (n - 1)).toFloat()
 
-        // 4. Step peak count (supporting evidence only)
+        // 4. Step peak count
         var peakCount = 0
         if (n >= 4) {
             val minPeak = meanMag + (0.25f * stdDev).coerceAtLeast(0.15f)
@@ -122,24 +120,43 @@ class WindowAggregator(
             }
         }
 
-        // 5. Periodicity: overlap-normalised autocorrelation (Pearson-style per lag)
-        //    P(k) = sum x_i x_{i+k} / sqrt(sum x_i^2 * sum x_{i+k}^2), x = mean-centred magnitude
-        //    Cadence estimation uses actual effective sample timing and respects the Nyquist limit (fs / 2).
+        // 5. Periodicity & dominant frequency (overlap-normalised Pearson autocorrelation)
+        //    - Evaluates actual timestamp cadence per lag BEFORE selecting bestLag so an above-Nyquist lag
+        //      never steals bestLag and wipes out valid gait periodicity.
+        //    - At 50 Hz, searches down to 0.25s (~4.0 Hz) so fast vehicle/engine vibrations (> 2.6 Hz)
+        //      are reported accurately outside the walking cadence band instead of forced into [0.8, 2.6] Hz.
+        //    - At low rate (6.25 Hz), allows full single-leg pocket strides up to ~1.25s while keeping >= 4 pairs.
         var periodicity = 0f
         var dominantFreq = 0f
         val nyquist = effectiveFs / 2.0f
+        val isLowRate = effectiveFs <= 15.0f || n < 20
         if (n >= 5 && variance > 0.005f && nyquist > 0f) {
             val x = DoubleArray(n) { (magnitudes[it] - meanMag).toDouble() }
-            // minLag must be at least 2 to ensure detected frequency is below the Nyquist limit (fs/2)
-            val minLag = max(2, (effectiveFs * 0.35f).roundToInt())
-            // Require at least half the window to overlap so short-overlap correlations are not inflated
-            val maxLag = min(n / 2, (effectiveFs * 1.15f).roundToInt())
+            val minLag = max(2, (effectiveFs * if (isLowRate) 0.38f else 0.25f).roundToInt())
+            val maxOverlapCap = if (isLowRate) max(n / 2, n - 4) else (n * 0.65f).roundToInt()
+            val maxLag = min(maxOverlapCap, (effectiveFs * 1.25f).roundToInt())
+            val minPairs = if (n >= 8) 4 else 3
+
             var best = -1.0
-            var bestLag = 0
+            var bestFreq = 0f
             if (minLag <= maxLag) {
                 for (lag in minLag..maxLag) {
+                    val count = n - lag
+                    if (count < minPairs) continue
+
+                    var sumLagNs = 0.0
+                    for (i in 0 until count) {
+                        sumLagNs += (times[i + lag] - times[i]).toDouble()
+                    }
+                    val avgLagSec = (sumLagNs / count) / 1_000_000_000.0
+                    val estFreq = if (avgLagSec > 0.0) (1.0 / avgLagSec).toFloat() else (effectiveFs / lag)
+
+                    // Enforce Nyquist limit per candidate lag (and bound low-rate search to plausible gait < 2.6 Hz)
+                    if (estFreq !in 0.01f..nyquist) continue
+                    if (isLowRate && estFreq > 2.60f) continue
+
                     var xy = 0.0; var xx = 0.0; var yy = 0.0
-                    for (i in 0 until n - lag) {
+                    for (i in 0 until count) {
                         xy += x[i] * x[i + lag]
                         xx += x[i] * x[i]
                         yy += x[i + lag] * x[i + lag]
@@ -147,24 +164,15 @@ class WindowAggregator(
                     val denom = sqrt(xx * yy)
                     if (denom > 1e-9) {
                         val score = xy / denom
-                        if (score > best) { best = score; bestLag = lag }
+                        if (score > best) {
+                            best = score
+                            bestFreq = estFreq
+                        }
                     }
                 }
-                if (bestLag > 0) {
-                    // Calculate cadence using actual effective sample timing across the lag pairs
-                    var sumLagNs = 0.0
-                    val count = n - bestLag
-                    for (i in 0 until count) {
-                        sumLagNs += (times[i + bestLag] - times[i]).toDouble()
-                    }
-                    val avgLagSec = if (count > 0) (sumLagNs / count) / 1_000_000_000.0 else 0.0
-                    val estFreq = if (avgLagSec > 0.0) (1.0 / avgLagSec).toFloat() else (effectiveFs / bestLag)
-
-                    // Strictly enforce Nyquist limit: frequency cannot exceed fs / 2
-                    if (estFreq in 0.01f..nyquist) {
-                        periodicity = best.coerceIn(0.0, 1.0).toFloat()
-                        dominantFreq = estFreq
-                    }
+                if (best > 0.0) {
+                    periodicity = best.coerceIn(0.0, 1.0).toFloat()
+                    dominantFreq = bestFreq
                 }
             }
         }
@@ -173,7 +181,6 @@ class WindowAggregator(
         val validLux = luxValues.filter { !it.isNaN() }
         val meanLux: Float? = if (validLux.isNotEmpty()) validLux.average().toFloat() else null
 
-        // Window boundaries from actual sensor timestamps relative to recording start
         val startSec = (windowStartNs - firstTimestampNs) / 1_000_000_000.0f
         val endSec = startSec + windowDurationNs / 1_000_000_000.0f
 

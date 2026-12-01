@@ -4,6 +4,7 @@ import com.contextsense.app.classifier.RuleClassifier
 import com.contextsense.app.data.model.PhoneContext
 import com.contextsense.app.data.model.TrialSummary
 import com.contextsense.app.data.model.WindowResult
+import com.contextsense.app.sensor.RateGuard
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
@@ -28,14 +29,13 @@ class TrialIntegrityTest {
             PhoneContext.POCKET_WALKING,
             PhoneContext.MOVING_BUS
         )
-        val rates = listOf(5, 50)
+        val rates = listOf(RateGuard.LOW_RATE_HZ, RateGuard.HIGH_RATE_HZ)
         val generatedTrialIds = mutableListOf<String>()
 
-        // Simulate 8 complete 20-window trials
         for (ctx in contexts) {
             for (rate in rates) {
-                // Ensure unique trial ID with timestamp
-                val trialId = "T_${ctx.name}_${rate}HZ_R1_${System.currentTimeMillis()}_${System.nanoTime()}"
+                val tag = if (RateGuard.isLowRateSlot(rate)) "6_25HZ" else "50HZ"
+                val trialId = "T_${ctx.name}_${tag}_R1_${System.currentTimeMillis()}_${System.nanoTime()}"
                 generatedTrialIds.add(trialId)
 
                 val trialWindows = (1..20).map { wIdx ->
@@ -50,11 +50,11 @@ class TrialIntegrityTest {
                         periodicity = 0.6f,
                         peakCount = 3,
                         verticalRatio = 0.3f,
-                        meanAz = 1.0f,
+                        meanAz = 9.0f,
                         orientationStability = 0.05f,
                         meanLux = 50f,
-                        sampleCount = if (rate == 5) 10 else 100,
-                        effectiveFs = rate.toFloat(),
+                        sampleCount = if (RateGuard.isLowRateSlot(rate)) 12 else 100,
+                        effectiveFs = rate,
                         actualContext = ctx.displayName,
                         predictedContext = ctx.displayName,
                         isCorrect = true,
@@ -62,7 +62,6 @@ class TrialIntegrityTest {
                     )
                 }
 
-                // Batch flush completed windows
                 storage.appendWindowResults(trialWindows)
 
                 storage.appendTrialSummary(
@@ -75,36 +74,32 @@ class TrialIntegrityTest {
                         totalWindows = 20,
                         correctWindows = 20,
                         accuracyPercent = 100f,
-                        deliveredRateHz = rate.toFloat(),
-                        processedRateHz = rate.toFloat(),
-                        deliveredEvents = if (rate == 5) 201 else 2001,
-                        processedEvents = if (rate == 5) 201 else 2001,
+                        deliveredRateHz = rate,
+                        processedRateHz = rate,
+                        deliveredEvents = if (RateGuard.isLowRateSlot(rate)) 251 else 2001,
+                        processedEvents = if (RateGuard.isLowRateSlot(rate)) 251 else 2001,
                         unknownWindows = 0
                     )
                 )
             }
         }
 
-        // Verify all 8 trial IDs are unique
         assertEquals("Should have 8 distinct trials", 8, generatedTrialIds.distinct().size)
 
-        // Read window_results.csv and verify exactly 160 window rows (excluding header)
         val windowFile = File(baseDir, "window_results.csv")
         assertTrue("window_results.csv should exist", windowFile.exists())
         val windowLines = windowFile.readLines().filter { it.isNotBlank() }
-        val header = windowLines.first()
         val dataRows = windowLines.drop(1)
 
         assertEquals("Eight 20-window trials must generate exactly 160 window rows", 160, dataRows.size)
 
-        // Check trial identities in window rows
         val windowTrialIds = dataRows.map { it.split(",")[0] }.distinct()
         assertEquals("Window results must contain exactly 8 unique trial identities", 8, windowTrialIds.size)
 
-        // Check summaries
         val summaries = storage.loadAllTrialSummaries()
         assertEquals("Should have 8 trial summaries", 8, summaries.size)
         assertEquals("All trial summaries should report 20 total windows", 8, summaries.count { it.totalWindows == 20 })
+        assertEquals("Four summaries should have requestedRateHz = 6.25f", 4, summaries.count { it.requestedRateHz == 6.25f })
     }
 
     @Test
@@ -112,7 +107,6 @@ class TrialIntegrityTest {
         val baseDir = tempFolder.newFolder("context_sense_interrupted_test")
         val storage = CsvStorageManager(baseDir)
 
-        // 1 completed trial (20 windows)
         val trial1Id = "T_DESK_50HZ_R1_${System.currentTimeMillis()}_1"
         val completedWindows = (1..20).map { wIdx ->
             WindowResult(
@@ -125,9 +119,9 @@ class TrialIntegrityTest {
                 dominantFrequency = 0f,
                 periodicity = 0f,
                 peakCount = 0,
-                verticalRatio = 0.1f,
-                meanAz = 9.8f,
-                orientationStability = 0.005f,
+                verticalRatio = 0.03f,
+                meanAz = 9.9f,
+                orientationStability = 0.0005f,
                 meanLux = 200f,
                 sampleCount = 100,
                 effectiveFs = 50f,
@@ -139,38 +133,34 @@ class TrialIntegrityTest {
         }
         storage.appendWindowResults(completedWindows)
 
-        // Simulated interrupted trial (user stops at 5 windows):
-        // According to our fix, interrupted trials (< 20 windows) are discarded and never appended to storage
         val interruptedWindowsBuffer = (1..5).map { wIdx ->
             WindowResult(
-                trialId = "T_HAND_5HZ_R1_INTERRUPTED",
+                trialId = "T_HAND_6_25HZ_R1_INTERRUPTED",
                 windowId = String.format("W%02d", wIdx),
                 startSec = (wIdx - 1) * 2.0f,
                 endSec = wIdx * 2.0f,
                 meanMagnitude = 9.8f,
-                motionVariance = 1.0f,
+                motionVariance = 3.0f,
                 dominantFrequency = 1.6f,
                 periodicity = 0.5f,
                 peakCount = 3,
                 verticalRatio = 0.3f,
-                meanAz = 1.0f,
-                orientationStability = 0.1f,
+                meanAz = 9.0f,
+                orientationStability = 0.04f,
                 meanLux = 100f,
-                sampleCount = 10,
-                effectiveFs = 5f,
+                sampleCount = 12,
+                effectiveFs = 6.25f,
                 actualContext = PhoneContext.HAND_WALKING.displayName,
                 predictedContext = PhoneContext.HAND_WALKING.displayName,
                 isCorrect = true,
                 rulesVersion = RuleClassifier.RULES_VERSION
             )
         }
-        // ViewModel checks total >= 20; if total < 20, it does not call appendWindowResults.
         if (interruptedWindowsBuffer.size >= 20) {
             storage.appendWindowResults(interruptedWindowsBuffer)
         }
 
-        // Another completed trial (20 windows)
-        val trial2Id = "T_POCK_5HZ_R1_${System.currentTimeMillis()}_2"
+        val trial2Id = "T_POCK_6_25HZ_R1_${System.currentTimeMillis()}_2"
         val completedWindows2 = (1..20).map { wIdx ->
             WindowResult(
                 trialId = trial2Id,
@@ -178,16 +168,16 @@ class TrialIntegrityTest {
                 startSec = (wIdx - 1) * 2.0f,
                 endSec = wIdx * 2.0f,
                 meanMagnitude = 9.8f,
-                motionVariance = 1.5f,
-                dominantFrequency = 1.8f,
-                periodicity = 0.7f,
+                motionVariance = 12.0f,
+                dominantFrequency = 1.6f,
+                periodicity = 0.5f,
                 peakCount = 4,
                 verticalRatio = 0.95f,
-                meanAz = 1.0f,
-                orientationStability = 0.1f,
-                meanLux = 2f,
-                sampleCount = 10,
-                effectiveFs = 5f,
+                meanAz = 0.8f,
+                orientationStability = 0.25f,
+                meanLux = 1f,
+                sampleCount = 12,
+                effectiveFs = 6.25f,
                 actualContext = PhoneContext.POCKET_WALKING.displayName,
                 predictedContext = PhoneContext.POCKET_WALKING.displayName,
                 isCorrect = true,
@@ -196,11 +186,10 @@ class TrialIntegrityTest {
         }
         storage.appendWindowResults(completedWindows2)
 
-        // Read window_results.csv
         val windowFile = File(baseDir, "window_results.csv")
         val dataRows = windowFile.readLines().drop(1).filter { it.isNotBlank() }
 
-        assertEquals("Export must contain exactly 40 rows (2 complete trials x 20 windows), not 45", 40, dataRows.size)
+        assertEquals("Export must contain exactly 40 rows", 40, dataRows.size)
         val uniqueTrialIds = dataRows.map { it.split(",")[0] }.distinct()
         assertEquals("Export must contain only the 2 completed trials", 2, uniqueTrialIds.size)
         assertTrue("Interrupted trial ID must not be present", uniqueTrialIds.none { it.contains("INTERRUPTED") })

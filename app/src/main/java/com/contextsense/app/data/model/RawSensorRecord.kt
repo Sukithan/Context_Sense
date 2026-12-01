@@ -16,7 +16,7 @@ data class RawSensorRecord(
     val accelY: Float,
     val accelZ: Float,
     val lightLux: Float,
-    val requestedRateHz: Int,
+    val requestedRateHz: Float,
     val usedForWindow: Boolean = true,
     val sampleType: String = if (usedForWindow) "accepted" else "raw_dropped"
 )

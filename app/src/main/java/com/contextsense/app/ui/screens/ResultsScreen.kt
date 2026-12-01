@@ -22,6 +22,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.contextsense.app.data.model.PhoneContext
+import com.contextsense.app.sensor.RateGuard
 import com.contextsense.app.ui.ContextSenseViewModel
 import com.contextsense.app.ui.theme.*
 
@@ -35,13 +36,12 @@ fun ResultsScreen(
     val summaries by viewModel.trialSummaries.collectAsState()
     val scrollState = rememberScrollState()
 
-    // Aggregate statistics
-    val trials5Hz = summaries.filter { it.requestedRateHz == 5 }
-    val trials50Hz = summaries.filter { it.requestedRateHz == 50 }
+    val trialsLowRate = summaries.filter { RateGuard.isLowRateSlot(it.requestedRateHz) }
+    val trials50Hz = summaries.filter { !RateGuard.isLowRateSlot(it.requestedRateHz) }
 
-    val acc5Hz = if (trials5Hz.isNotEmpty()) {
-        val totalWins = trials5Hz.sumOf { it.totalWindows }
-        val correctWins = trials5Hz.sumOf { it.correctWindows }
+    val accLowRate = if (trialsLowRate.isNotEmpty()) {
+        val totalWins = trialsLowRate.sumOf { it.totalWindows }
+        val correctWins = trialsLowRate.sumOf { it.correctWindows }
         if (totalWins > 0) (correctWins.toFloat() / totalWins) * 100f else 0f
     } else 0f
 
@@ -123,7 +123,7 @@ fun ResultsScreen(
                 }
             }
 
-            // Rate Comparison Card (5 Hz vs 50 Hz)
+            // Rate Comparison Card (6.25 Hz vs 50 Hz)
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 colors = CardDefaults.cardColors(containerColor = Color.White),
@@ -132,7 +132,7 @@ fun ResultsScreen(
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "SAMPLING RATE COMPARISON (5 Hz vs 50 Hz)",
+                        text = "SAMPLING RATE COMPARISON (6.25 Hz vs 50 Hz)",
                         style = MaterialTheme.typography.labelSmall,
                         color = SlateTextMuted,
                         fontWeight = FontWeight.Bold
@@ -146,11 +146,11 @@ fun ResultsScreen(
                             border = androidx.compose.foundation.BorderStroke(1.dp, IceBlueBorder)
                         ) {
                             Column(modifier = Modifier.padding(12.dp)) {
-                                Text(text = "5 Hz Rate", fontWeight = FontWeight.Bold, color = NavyPrimary)
-                                Text(text = "${trials5Hz.size} trials", style = MaterialTheme.typography.labelSmall, color = SlateTextMuted)
+                                Text(text = "6.25 Hz Rate", fontWeight = FontWeight.Bold, color = NavyPrimary)
+                                Text(text = "${trialsLowRate.size} trials", style = MaterialTheme.typography.labelSmall, color = SlateTextMuted)
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
-                                    text = "${"%.1f".format(acc5Hz)}%",
+                                    text = "${"%.1f".format(accLowRate)}%",
                                     fontWeight = FontWeight.ExtraBold,
                                     fontSize = 20.sp,
                                     color = NavyPrimary

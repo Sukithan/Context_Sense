@@ -15,6 +15,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -25,6 +26,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.contextsense.app.data.model.PhoneContext
+import com.contextsense.app.sensor.RateGuard
 import com.contextsense.app.ui.ContextSenseViewModel
 import com.contextsense.app.ui.theme.*
 
@@ -35,6 +37,10 @@ fun SetupScreen(
     onBack: () -> Unit,
     onStartTrial: () -> Unit
 ) {
+    LaunchedEffect(Unit) {
+        viewModel.prepareForSetup()
+    }
+
     val selectedContext by viewModel.selectedContext.collectAsState()
     val selectedRateHz by viewModel.selectedRateHz.collectAsState()
     val selectedRepetition by viewModel.selectedRepetition.collectAsState()
@@ -58,15 +64,6 @@ fun SetupScreen(
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Back",
-                            tint = NavyPrimary
-                        )
-                    }
-                },
-                actions = {
-                    IconButton(onClick = { /* Help Dialog */ }) {
-                        Icon(
-                            imageVector = Icons.Default.HelpOutline,
-                            contentDescription = "Help",
                             tint = NavyPrimary
                         )
                     }
@@ -109,7 +106,6 @@ fun SetupScreen(
                     }
                 }
 
-                // 2x2 Grid of Context Cards
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -176,9 +172,8 @@ fun SetupScreen(
                     }
                 }
 
-                // 2-Segmented Pill Toggle
                 SegmentedPill2(
-                    option1 = "5 Hz",
+                    option1 = "6.25 Hz",
                     option2 = "50 Hz",
                     selectedRate = selectedRateHz,
                     onSelect = { viewModel.selectedRateHz.value = it }
@@ -210,7 +205,6 @@ fun SetupScreen(
                     }
                 }
 
-                // 3-Segmented Control
                 SegmentedPill3(
                     selectedRepetition = selectedRepetition,
                     onSelect = { viewModel.selectedRepetition.value = it }
@@ -242,7 +236,6 @@ fun SetupScreen(
                     }
                 }
 
-                // 40s duration pill card
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     colors = CardDefaults.cardColors(containerColor = IceBlueCard),
@@ -438,7 +431,6 @@ fun ContextCard(
             )
         }
 
-        // Top right checkmark badge if selected
         if (isSelected) {
             Box(
                 modifier = Modifier
@@ -463,8 +455,8 @@ fun ContextCard(
 fun SegmentedPill2(
     option1: String,
     option2: String,
-    selectedRate: Int,
-    onSelect: (Int) -> Unit
+    selectedRate: Float,
+    onSelect: (Float) -> Unit
 ) {
     Surface(
         modifier = Modifier
@@ -475,15 +467,14 @@ fun SegmentedPill2(
         border = androidx.compose.foundation.BorderStroke(1.dp, SlateCardBorder)
     ) {
         Row(modifier = Modifier.fillMaxSize()) {
-            // Option 1: 5 Hz
-            val isOpt1 = selectedRate == 5
+            val isOpt1 = RateGuard.isLowRateSlot(selectedRate)
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
                     .clip(RoundedCornerShape(12.dp))
                     .background(if (isOpt1) NavyPrimary else Color.Transparent)
-                    .clickable { onSelect(5) },
+                    .clickable { onSelect(RateGuard.LOW_RATE_HZ) },
                 contentAlignment = Alignment.Center
             ) {
                 Text(
@@ -494,15 +485,14 @@ fun SegmentedPill2(
                 )
             }
 
-            // Option 2: 50 Hz
-            val isOpt2 = selectedRate == 50
+            val isOpt2 = !isOpt1
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
                     .clip(RoundedCornerShape(12.dp))
                     .background(if (isOpt2) NavyPrimary else Color.Transparent)
-                    .clickable { onSelect(50) },
+                    .clickable { onSelect(RateGuard.HIGH_RATE_HZ) },
                 contentAlignment = Alignment.Center
             ) {
                 Text(
