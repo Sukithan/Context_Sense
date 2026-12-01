@@ -42,8 +42,10 @@ class ClassifierRulesTest {
     }
 
     @Test fun gaitWithHandOrientationAndArmSwingIsHand() {
-        // Mode A: normal arm swing (stab >= 0.015, v >= 1.20)
+        // Mode A1: normal arm swing in front (vert = 0.35, stab >= 0.015, v >= 1.10)
         assertEquals(PhoneContext.HAND_WALKING, c.classify(f(vert = 0.35f, v = 3.5f, stab = 0.03f)))
+        // Mode A2: carrying phone down at side without looking (diagonal grip vert = 0.74, stab = 0.045, v = 2.8)
+        assertEquals(PhoneContext.HAND_WALKING, c.classify(f(vert = 0.74f, az = 0.5f, v = 2.8f, stab = 0.045f, lux = 300f)))
         // Mode B: watching phone screen while walking (steadier wrist stab = 0.011, clear 2-step rhythm per = 0.55, peaks = 5)
         assertEquals(PhoneContext.HAND_WALKING, c.classify(f(vert = 0.30f, v = 1.3f, stab = 0.011f, per = 0.55f, peaks = 5)))
         // Watching phone screen while SEATED on a Moving Bus (body on seat -> stab = 0.004 < 0.0085) -> MOVING_BUS!
@@ -55,13 +57,13 @@ class ClassifierRulesTest {
     }
 
     @Test fun ambiguousOrientationIsUnknown() {
-        assertEquals(PhoneContext.UNKNOWN, c.classify(f(vert = 0.72f, stab = 0.08f, lux = 0f)))
-        assertEquals(PhoneContext.UNKNOWN, c.classify(f(vert = 0.72f, stab = 0.08f, lux = 500f)))
+        assertEquals(PhoneContext.UNKNOWN, c.classify(f(vert = 0.86f, stab = 0.08f, lux = 0f)))
+        assertEquals(PhoneContext.UNKNOWN, c.classify(f(vert = 0.86f, stab = 0.08f, lux = 500f)))
     }
 
     @Test fun darknessAloneNeverDecides() {
         assertEquals(PhoneContext.HAND_WALKING, c.classify(f(vert = 0.35f, stab = 0.03f, lux = 0f)))
-        assertEquals(PhoneContext.UNKNOWN, c.classify(f(vert = 0.72f, stab = 0.08f, lux = 0f)))
+        assertEquals(PhoneContext.UNKNOWN, c.classify(f(vert = 0.86f, stab = 0.08f, lux = 0f)))
         assertEquals(PhoneContext.POCKET_WALKING, c.classify(f(vert = 0.95f, az = 0.7f, v = 12f, stab = 0.20f, lux = null)))
     }
 

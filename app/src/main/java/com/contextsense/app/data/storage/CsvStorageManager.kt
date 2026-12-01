@@ -33,7 +33,7 @@ class CsvStorageManager(
         get() = File(baseDir, "trials_summary.csv")
 
     private val storageGenerationMarker: File
-        get() = File(baseDir, ".storage_pilot_v6_clean")
+        get() = File(baseDir, ".storage_pilot_v7_clean")
 
     private companion object {
         const val RAW_HEADER =

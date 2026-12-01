@@ -4,53 +4,39 @@ import com.contextsense.app.data.model.PhoneContext
 import com.contextsense.app.data.model.WindowFeatures
 
 /**
- * Rule-based classifier (CS4473 Option C) — rules_version: pilot-v6.
+ * Rule-based classifier (CS4473 Option C) — rules_version: pilot-v7.
  *
  * CALIBRATION STATUS:
- *   Pilot-calibrated on Samsung Galaxy A25 pilot recordings covering Desk, Pocket Walking,
- *   Moving Bus (watching screen while seated), and both modes of Hand Walking (natural arm swing
- *   AND steady-hand watching screen while walking) at 6.25 Hz and 50 Hz.
+ *   Pilot-calibrated on Samsung Galaxy A25 pilot recordings covering:
+ *     - Desk (flat stationary)
+ *     - Hand Walking Mode A (carrying/swinging phone at side, up to 84% vertical tilt)
+ *     - Hand Walking Mode B (holding & watching phone screen while walking, <= 55% tilt)
+ *     - Pocket Walking (upright inside trouser pocket, >= 88% vertical tilt + dark check)
+ *     - Moving Bus (seated passenger transit vibration with steady seated angle)
  *   Keep this file identical to rule_classifier.py; parity is verified by ClassifierParityTest.
- *
- * Physical Decision Hierarchy (in simple terms):
- *  1. DESK: Almost zero bounce (variance < 0.045), rock-steady angle (stability < 0.005),
- *     and flat on a surface (|meanAz| >= 8.80 m/s², verticalRatio <= 0.25). Any brightness.
- *  2. WALKING (POCKET vs TWO-MODE HAND WALKING):
- *     - POCKET_WALKING: upright in pocket (verticalRatio >= 0.78), step cadence (0.72..2.55/2.60 Hz),
- *       peaks >= 1, periodicity >= 0.10, thigh bounce (variance >= 1.45), leg swing (stability >= 0.030),
- *       and not contradicted by bright light (lux > 30 -> UNKNOWN).
- *     - HAND_WALKING Mode A (Natural arm/hand swing): hand orientation (verticalRatio <= 0.65),
- *       step cadence, peaks >= 1, periodicity >= 0.10, bounce (variance >= 1.20), wrist swing (stability >= 0.015).
- *     - HAND_WALKING Mode B (Watching phone screen while walking): screen-viewing tilt (verticalRatio <= 0.55),
- *       step cadence, CLEAR 2-step footstep rhythm (periodicity >= 0.28, peaks >= 2), footstep bounce
- *       (variance >= 0.75), and subtle torso/wrist rock (stability >= 0.0085 — ~2x–3x higher than seated bus!).
- *  3. MOVING_BUS: Seated passenger transit vibration (0.010 <= variance <= 6.00) with steady seated
- *     phone angle (orientationStability < 0.035). When watching the phone on a bus, your body rests
- *     on the seat so stability stays very low (~0.002..0.008) without left-right footstep rocking.
- *  4. UNKNOWN: Ambiguous walking orientation, extreme non-gait jolts (> 6.00), or transitions.
  */
 class RuleClassifier(
-    var stationaryVarianceThreshold: Float = 0.045f,
+    var stationaryVarianceThreshold: Float = 0.050f,
     var stationaryStabilityThreshold: Float = 0.005f,
     var deskMinAz: Float = 8.80f,
     var deskMaxVerticalRatio: Float = 0.25f,
 
-    // Mode A: Normal swinging-hand walking
-    var handWalkVarianceMin: Float = 1.20f,
+    // Mode A: Carrying/swinging phone in hand (includes 45-deg side-hand carry ~0.67..0.84)
+    var handWalkVarianceMin: Float = 1.10f,
     var handStabilityMin: Float = 0.015f,
-    var handVerticalRatioMax: Float = 0.65f,
+    var handVerticalRatioMax: Float = 0.84f,
 
-    // Mode B: Steady-hand screen-watching walking
+    // Mode B: Watching phone screen while walking (viewing tilt <= 0.55, steadier wrist, 2-step rhythm)
     var screenWalkVarianceMin: Float = 0.75f,
     var screenWalkStabilityMin: Float = 0.0085f,
     var screenWalkPeriodicityMin: Float = 0.28f,
     var screenWalkMinPeaks: Int = 2,
     var screenWalkVerticalRatioMax: Float = 0.55f,
 
-    // Pocket walking
+    // Pocket walking (straight upright in pocket ~0.94..1.00)
     var pocketWalkVarianceMin: Float = 1.45f,
     var pocketStabilityMin: Float = 0.030f,
-    var pocketVerticalRatioMin: Float = 0.78f,
+    var pocketVerticalRatioMin: Float = 0.88f,
     var pocketLuxContradiction: Float = 30.0f,
 
     // Shared cadence bounds
@@ -67,10 +53,10 @@ class RuleClassifier(
 ) {
 
     companion object {
-        const val RULES_VERSION = "pilot-v6"
+        const val RULES_VERSION = "pilot-v7"
         const val CALIBRATION_STATUS =
             "Pilot-calibrated on Samsung Galaxy A25 pilot trials (Desk, Pocket, Moving Bus, and " +
-            "both arm-swing & screen-watching Hand Walking). Evaluate on separate 24-trial final dataset."
+            "both screen-watching & side-carry Hand Walking). Evaluate on separate 24-trial final dataset."
     }
 
     fun classify(f: WindowFeatures): PhoneContext {
@@ -98,18 +84,18 @@ class RuleClassifier(
             f.periodicity >= gaitPeriodicityMin
 
         if (hasBasicCadence) {
-            // 2a. Pocket Walking (upright in pocket + thigh swing + dark check)
+            // 2a. Pocket Walking (upright in pocket >= 88% + thigh swing + dark check)
             if (vert >= pocketVerticalRatioMin && v >= pocketWalkVarianceMin && stab >= pocketStabilityMin) {
                 return if (lux != null && lux > pocketLuxContradiction) PhoneContext.UNKNOWN
                 else PhoneContext.POCKET_WALKING
             }
 
-            // 2b. Hand Walking Mode A: natural hand/arm swing
+            // 2b. Hand Walking Mode A: carrying/swinging phone in hand (including down at side <= 84%)
             val isSwingingHandWalk = vert <= handVerticalRatioMax &&
                 v >= handWalkVarianceMin &&
                 stab >= handStabilityMin
 
-            // 2c. Hand Walking Mode B: watching the screen while walking (steadier wrist, strong 2-step rhythm)
+            // 2c. Hand Walking Mode B: watching the screen while walking (viewing tilt <= 55%, 2-step rhythm)
             val isScreenWatchingWalk = vert <= screenWalkVerticalRatioMax &&
                 v >= screenWalkVarianceMin &&
                 stab >= screenWalkStabilityMin &&
@@ -120,7 +106,7 @@ class RuleClassifier(
                 return PhoneContext.HAND_WALKING
             }
 
-            // Ambiguous orientation between hand and pocket while clearly swinging -> UNKNOWN
+            // Narrow ambiguous orientation slice (0.84..0.88) while clearly swinging -> UNKNOWN
             if (vert > handVerticalRatioMax && vert < pocketVerticalRatioMin &&
                 v >= handWalkVarianceMin && stab >= busStabilityMax
             ) {

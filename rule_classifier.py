@@ -1,7 +1,7 @@
-"""Python mirror of RuleClassifier.kt (rules_version pilot-v6).
+"""Python mirror of RuleClassifier.kt (rules_version pilot-v7).
 
 CALIBRATION STATUS: Pilot-calibrated on Samsung Galaxy A25 pilot recordings
-(Desk, Pocket Walking, Moving Bus, and both arm-swing & screen-watching Hand Walking at 6.25 Hz and 50 Hz).
+(Desk, Pocket Walking, Moving Bus, and both screen-watching & side-carry Hand Walking at 6.25 Hz and 50 Hz).
 Do not tune on the separate 24-trial final evaluation dataset.
 Keep identical to RuleClassifier.kt; parity is checked by ClassifierParityTest against parity_fixture.csv.
 
@@ -10,30 +10,30 @@ float32 is used for inputs and thresholds so comparisons match Kotlin's Float ex
 import numpy as np
 
 F = np.float32
-RULES_VERSION = "pilot-v6"
+RULES_VERSION = "pilot-v7"
 
 PARAMS = dict(
-    stationary_variance=F(0.045),
+    stationary_variance=F(0.050),
     stationary_stability=F(0.005),
     desk_min_az=F(8.80),
     desk_max_vert=F(0.25),
 
-    # Mode A: Swinging-hand walking
-    hand_walk_variance_min=F(1.20),
+    # Mode A: Carrying/swinging phone in hand (up to 84% tilt for side-carry)
+    hand_walk_variance_min=F(1.10),
     hand_stability_min=F(0.015),
-    hand_vert_max=F(0.65),
+    hand_vert_max=F(0.84),
 
-    # Mode B: Watching-screen hand walking
+    # Mode B: Watching-screen hand walking (<= 55% viewing tilt)
     screen_walk_variance_min=F(0.75),
     screen_walk_stability_min=F(0.0085),
     screen_walk_periodicity_min=F(0.28),
     screen_walk_min_peaks=2,
     screen_walk_vert_max=F(0.55),
 
-    # Pocket walking
+    # Pocket walking (>= 88% upright in pocket)
     pocket_walk_variance_min=F(1.45),
     pocket_stability_min=F(0.030),
-    pocket_vert_min=F(0.78),
+    pocket_vert_min=F(0.88),
     pocket_lux_contradiction=F(30.0),
 
     # Shared cadence bounds

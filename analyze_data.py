@@ -8,7 +8,7 @@ with legacy 5 Hz pilot logs):
   * confusion matrix (true 4 classes x predicted 4 classes + Unknown column)
   * requested / delivered / processed sampling rate (from raw hardware timestamps)
   * 24-slot matrix completeness & variation across repeated trials
-  * parity check between stored Kotlin app predictions and rule_classifier.py (pilot-v5)
+  * parity check between stored Kotlin app predictions and rule_classifier.py (pilot-v7)
 
 Usage:
     python analyze_data.py --results window_results.csv --raw sensor_raw.csv --summary trials_summary.csv
@@ -212,9 +212,10 @@ def main():
     ap.add_argument("--prefix", default="cm")
     args = ap.parse_args()
 
+    from rule_classifier import RULES_VERSION
     print("=" * 78)
     print("ContextSense offline analysis (Samsung Galaxy A25 — 6.25 Hz vs 50 Hz)")
-    print("Thresholds: pilot-v5 (pilot-calibrated on separate 28-trial Galaxy A25 dataset).")
+    print(f"Thresholds: {RULES_VERSION} (pilot-calibrated on Samsung Galaxy A25 pilot recordings).")
     print("=" * 78)
 
     if not os.path.exists(args.results):
