@@ -3,6 +3,7 @@
 CS4473 Mobile Computing – Assignment 2 (Option C: Recognising Phone Context from Sensors)  
 **Group 21:** Sukithan T. (`220625R`) & Nivedshanker K. (`220436M`)  
 **Target Device:** Samsung Galaxy A25 5G (Exynos 1280, Android 16, One UI 8.5)  
+**GitHub Repository:** [https://github.com/Sukithan/Context_Sense.git](https://github.com/Sukithan/Context_Sense.git)  
 
 ---
 
