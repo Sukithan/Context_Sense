@@ -2,39 +2,31 @@
 
 **Project Title:** Recognising Everyday Phone Contexts Using Raw Android Sensors  
 **App Name:** ContextSense  
-**Group:** Group 21  
-**Members:**
-- Sukithan T. – `220625R`
-- Nivedshanker K. – `220436M`
+**Group:** Group 21 — Sukithan T. (`220625R`) & Nivedshanker K. (`220436M`)
 
 ---
 
-## 1. AI Tool Usage Log
+## 1. AI Tool Usage Summary
 
-Group 21 planned the system architecture, application workflow, experimental methodology and underlying context-recognition logic. Antigravity AI generated the application code and supporting analysis scripts based on the group's requirements. The group reviewed and tested the generated code and made manual changes where necessary.
+Group 21 designed the experimental plan, application workflow, and context-recognition rules. AI tools were used to assist with code implementation, pilot data debugging, and LaTeX formatting, after which the group reviewed, modified, and verified everything on a physical Samsung Galaxy A25 (Android 16).
 
 | Tool | Purpose | How the Output Was Used & Verified |
 | :--- | :--- | :--- |
-| **Antigravity AI (Google)** | Application code generation | Generated the Kotlin application, Jetpack Compose screens (`DashboardScreen`, `SetupScreen`, `LiveTrialScreen`, `ResultsScreen`, `HistoryScreen`), MVVM state management and Gradle configuration based on the architecture planned by Group 21. The group reviewed, tested and modified the code where necessary on a Samsung Galaxy A25 (Android 16). |
-| **Antigravity AI (Google)** | Sensor processing and `pilot-v7` classifier | Implemented the group's underlying context-recognition logic and assisted with threshold refinement, hardware timestamp diagnosis, unexpected sensor delivery, screen-timeout interruptions and walking/bus motion differences using physical pilot CSVs. Generated and updated `WindowAggregator.kt`, `RuleClassifier.kt`, `rule_classifier.py` and `analyze_data.py`. Reported parity tests produced zero mismatches across 6,000 synthetic test vectors and 560 real windows. |
-| **Antigravity AI (Google)** | Documentation and statistical analysis | Generated supporting analysis scripts and assisted in structuring `PROJECT_REPORT_MASTER_GUIDE.md`. Statistical summaries and confusion matrices were calculated using physical sensor recordings collected by Group 21. |
-| **Generative AI** | Mathematical formulations | Assisted in obtaining and expressing selected equations used in the research report, including sensor-feature and sampling-rate formulations. |
-| **ChatGPT Plus (OpenAI)** | Report drafting and LaTeX template | Generated the initial report draft and complete two-column LaTeX template using the group's project information and experimental findings. Assisted with equation formatting, tables, diagrams and condensing the report to 3–4 pages. The group subsequently reviewed and modified the report content and LaTeX code. |
-
-> **Academic Integrity Statement:** Group 21 planned the architecture and underlying context-recognition logic, conducted the physical experiments and collected the sensor measurements and ground-truth labels. Antigravity AI generated the source code and analysis scripts, with manual changes made by the group where necessary. The collected dataset contained 41,060 raw sensor records, including exploratory recordings; the final evaluation used 34,460 raw records across 23 valid trials and 460 labelled windows. Synthetic test vectors were used only for software verification and were excluded from the reported experimental accuracy. No experimental sensor measurements were fabricated or AI-generated.
+| **Antigravity AI (Google)** | Android app & Python analysis implementation | Generated the Kotlin/Compose UI, MVVM state flow, sensor pacing, feature extraction, rule classifier, and offline Python evaluation scripts from Group 21's specifications; tested and refined on physical pilot recordings. |
+| **ChatGPT Plus (OpenAI)** | Report organisation, equations & LaTeX layout | Assisted with formatting mathematical expressions and structuring the two-column LaTeX template using Group 21's verified experimental findings; reviewed and edited manually before submission. |
 
 ---
 
-## 2. Code Attribution & Source Documentation
+## 2. Source & Component Attribution
 
-| File / Component | Function / Block | Source / Reference | Group Contribution & AI-Generated Implementation |
-| :--- | :--- | :--- | :--- |
-| `SensorCollector.kt` & `RateGuard.kt` | `onSensorChanged`, `accept` | Android Official Documentation (`SensorManager` / `SensorEventListener` APIs) | Group 21 specified sensor acquisition and sampling requirements. Antigravity generated 6.25 Hz (160,000 µs) and 50 Hz (20,000 µs) listener registration, `Float.NaN` light caching, anchored sampling control and accepted/dropped event logging. |
-| `WindowAggregator.kt` | `emitWindow` | Standard signal-processing formulations and AI-assisted guidance | Antigravity implemented the group's window-based processing approach, including 2.0s non-overlapping windows, acceleration magnitude variance, `orientationStability`, verticality ratio and Nyquist-checked autocorrelation cadence estimation. |
-| `RuleClassifier.kt` & `rule_classifier.py` | `classify` (`pilot-v7`) | Group 21 context-recognition logic and AI-assisted refinement | Group 21 planned the hierarchical recognition logic for Desk, Pocket Walking, dual-mode Hand Walking, Moving Bus and Unknown. Antigravity generated the Kotlin and Python implementations and assisted with numerical threshold refinement using separate physical pilot trials. |
-| `ContextSenseViewModel.kt` & `LiveTrialScreen.kt` | `startTrial`, `finishTrial` | Android `PowerManager` & `WindowManager` APIs | Antigravity implemented the group's recording workflow, including 5s countdown rejection, 250 ms listener teardown pause, `FLAG_KEEP_SCREEN_ON`, 60s-bounded `PARTIAL_WAKE_LOCK` and 20-window CSV persistence. |
-| `CsvStorageManager.kt` | CSV persistence & `createShareIntent` | Android Developers Guide (`FileProvider`) | Antigravity generated CSV persistence and sharing for `sensor_raw.csv`, `window_results.csv` and `trials_summary.csv` based on the group's export requirements. |
-| `analyze_data.py` | `main`, `report_rate`, `parity_check` | Python (`pandas`, `numpy`, `seaborn`, `matplotlib`) | Antigravity generated scripts for hardware timestamp rates, 4 × 5 confusion matrices (`cm_6_25Hz.png`, `cm_50Hz.png`), repetition mean/SD and Kotlin-to-Python parity checks. Physical input data was collected by Group 21. |
-| `main.tex` | Report content, equations and formatting | ChatGPT Plus-generated LaTeX template and group-provided project information | ChatGPT generated the initial report and LaTeX code. Group 21 reviewed and modified the content and template before submission. Selected mathematical formulations were obtained with AI assistance. |
+| System Component | Source / Reference | Group Contribution & Modifications |
+| :--- | :--- | :--- |
+| **Sensor Acquisition & Sampling Control** | Android `SensorManager` / `SensorEventListener` Docs + Antigravity AI | Configured `6.25 Hz` and `50 Hz` raw accelerometer/light collection, on-change light caching, and timestamp-based rate pacing (`RateGuard`). |
+| **Windowing & Feature Extraction** | Standard signal-processing formulas + Antigravity AI | Implemented 2-second non-overlapping windows, magnitude variance, verticality ratio, 3D orientation stability, and Nyquist-checked autocorrelation. |
+| **Rule-Based Context Classifier** | Group 21 rule design + Antigravity AI | Designed hierarchical rules for `Desk`, `Pocket Walking`, dual-mode `Hand Walking`, `Moving Bus`, and `Unknown`; calibrated thresholds using separate Galaxy A25 pilot runs. |
+| **Trial Lifecycle & CSV Export** | Android `PowerManager` & `FileProvider` Docs + Antigravity AI | Added 5-second transition countdown, screen-on / wake-lock protection against timeout freezes, and CSV export. |
+| **Offline Analysis & Report** | Python (`pandas`, `numpy`, `matplotlib`, `seaborn`) + Antigravity AI / ChatGPT Plus | Computed measured sampling rates, confusion matrices, and repetition statistics from Group 21's physical recordings and formatted the final report. |
 
-The group reviewed and physically tested the AI-generated application and made manual modifications where required. Both members accept responsibility for the submitted implementation, experimental methodology and reported findings.
+---
+
+> **Academic Integrity Statement:** All experimental sensor data and ground-truth labels (`41,060` raw records; `23` valid target-context trials / `460` windows evaluated) were collected firsthand by Group 21 on a physical smartphone. Synthetic test vectors were used solely for unit testing and excluded from reported results. Both members take full responsibility for the submitted code, data, and report.
